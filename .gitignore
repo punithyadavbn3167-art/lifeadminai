@@ -42,3 +42,8 @@ test/
 
 backend/agents/workflow_wrong_backup.py
 fbd
+# Local test and verification scripts
+backend/test_*.py
+backend/check_database.py
+backend/live_gemini_verification.py
+backend/live_gemini_voice_verification.py
