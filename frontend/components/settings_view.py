@@ -6,7 +6,13 @@ from typing import Any
 
 import streamlit as st
 
-from api_client import APIError, DEFAULT_BACKEND_URL, LifeAdminAPIClient
+from api_client import (
+    APIError,
+    LifeAdminAPIClient,
+    resolve_backend_url_config,
+    sanitize_backend_url,
+    validate_backend_url,
+)
 from components.auth_view import perform_logout
 
 
@@ -61,10 +67,13 @@ def render_settings_view(
     with col_app:
         st.markdown('<div class="la-panel-surface">', unsafe_allow_html=True)
         st.markdown("#### 🛠️ Application Settings")
+        backend_cfg = resolve_backend_url_config()
+        current_backend = st.session_state.get("backend_url") or backend_cfg.url or ""
         with st.form("app_settings_form"):
             backend_url = st.text_input(
                 "FastAPI Backend URL",
-                value=st.session_state.get("backend_url", DEFAULT_BACKEND_URL),
+                value=sanitize_backend_url(current_backend) if current_backend else "",
+                help="Configured via LIFEADMIN_API_URL (environment variable or Streamlit secrets).",
             )
             timeout_sec = st.number_input(
                 "Request Timeout (seconds)",
@@ -74,14 +83,33 @@ def render_settings_view(
                 step=5,
             )
             if st.form_submit_button("Save Settings"):
-                st.session_state["backend_url"] = backend_url.strip().rstrip("/") or DEFAULT_BACKEND_URL
-                st.session_state["api_timeout"] = int(timeout_sec)
-                st.success("Application settings saved.")
-                st.rerun()
+                candidate = backend_url.strip().rstrip("/")
+                if not candidate:
+                    st.session_state.pop("backend_url_custom", None)
+                    st.session_state["backend_url"] = backend_cfg.url or ""
+                    st.session_state["api_timeout"] = int(timeout_sec)
+                    st.success("Reset to configured backend URL.")
+                    st.rerun()
+                else:
+                    valid, norm_url, err_msg = validate_backend_url(
+                        candidate,
+                        require_public_https=backend_cfg.is_deployed,
+                    )
+                    if not valid or not norm_url:
+                        st.error(err_msg or "Invalid backend URL.")
+                    else:
+                        st.session_state["backend_url"] = norm_url
+                        st.session_state["backend_url_custom"] = norm_url != (backend_cfg.url or "")
+                        st.session_state["api_timeout"] = int(timeout_sec)
+                        st.success("Application settings saved.")
+                        st.rerun()
 
-        docs_url = f"{api_client.base_url}/docs"
+        safe_base = sanitize_backend_url(api_client.base_url)
+        docs_url = f"{safe_base}/docs"
         st.markdown(f"API Docs: [{docs_url}]({docs_url})")
-        st.caption("Timezone: `Asia/Kolkata` (configured in backend reminder scheduler)")
+        st.caption(
+            f"Config source: `{backend_cfg.source}` • Mode: `{'deployed' if backend_cfg.is_deployed else 'development'}` • Timezone: `Asia/Kolkata`"
+        )
         st.markdown("</div>", unsafe_allow_html=True)
 
     st.markdown('<div class="la-panel-surface">', unsafe_allow_html=True)

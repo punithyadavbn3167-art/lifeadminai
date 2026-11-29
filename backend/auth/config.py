@@ -52,3 +52,36 @@ SCRYPT_P = max(1, int(os.getenv("AUTH_SCRYPT_P", "1")))
 ALLOW_USER_REGISTRATION = (
     os.getenv("ALLOW_USER_REGISTRATION", "true").strip().lower() == "true"
 )
+
+_DEFAULT_DEV_CORS_ORIGINS = [
+    "http://localhost:8501",
+    "http://127.0.0.1:8501",
+]
+
+
+def get_cors_allow_origins() -> list[str]:
+    """
+    Parse explicit CORS allowed origins from CORS_ALLOW_ORIGINS (and optional STREAMLIT_APP_URL).
+
+    Rejects wildcard '*' because LifeAdmin sends credentialed / Authorization requests.
+    """
+    raw = os.getenv("CORS_ALLOW_ORIGINS", "").strip()
+    origins: list[str] = []
+
+    if raw:
+        for part in raw.split(","):
+            origin = part.strip().rstrip("/")
+            if origin and origin != "*" and origin not in origins:
+                origins.append(origin)
+
+    streamlit_origin = os.getenv("STREAMLIT_APP_URL", "").strip().rstrip("/")
+    if streamlit_origin and streamlit_origin != "*" and streamlit_origin not in origins:
+        origins.append(streamlit_origin)
+
+    if not origins and not IS_PRODUCTION:
+        origins.extend(_DEFAULT_DEV_CORS_ORIGINS)
+
+    return origins
+
+
+CORS_ALLOW_ORIGIN_REGEX = os.getenv("CORS_ALLOW_ORIGIN_REGEX", "").strip() or None

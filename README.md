@@ -148,6 +148,27 @@ streamlit run frontend/app.py
 - Backend: http://127.0.0.1:8000
 - API documentation: http://127.0.0.1:8000/docs
 
+## Deployed Frontend & Backend Configuration (Streamlit Cloud)
+
+Because Streamlit Cloud hosts only the `frontend/` UI (`frontend/app.py`), `http://127.0.0.1:8000` is unreachable from deployed Streamlit containers. Deploy the `backend/` FastAPI service to a public HTTPS host and wire both sides:
+
+1. **Frontend (`LIFEADMIN_API_URL`)** — Set in environment variables or Streamlit Cloud **App Settings -> Secrets** (see `frontend/.streamlit/secrets.toml.example`):
+   ```toml
+   LIFEADMIN_ENV = "production"
+   LIFEADMIN_API_URL = "https://your-fastapi-backend.example.com"
+   ```
+   - `http://127.0.0.1:8000` is used **only** as a local development fallback.
+   - Deployed environments require a valid public `https://...` URL and show a clear configuration error instead of silently falling back to `localhost`.
+
+2. **Backend FastAPI CORS** — In your backend deployment environment (`backend/.env` / host env vars), allow your deployed Streamlit domain:
+   ```env
+   APP_ENV=production
+   REQUIRE_HTTPS=true
+   AUTH_SECRET_KEY=<strong-random-32+-char-secret>
+   CORS_ALLOW_ORIGINS=https://your-app.streamlit.app
+   ```
+   (Optionally set `CORS_ALLOW_ORIGIN_REGEX=https://.*\\.streamlit\\.app` or `STREAMLIT_APP_URL=https://your-app.streamlit.app`.)
+
 ## Example User Requests
 
 ```text

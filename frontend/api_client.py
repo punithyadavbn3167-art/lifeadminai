@@ -2,13 +2,267 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from dataclasses import dataclass
+import ipaddress
 import os
+from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
 
-DEFAULT_BACKEND_URL = os.getenv("LIFEADMIN_API_URL", "http://127.0.0.1:8000")
+LOCAL_DEV_FALLBACK_URL = "http://127.0.0.1:8000"
+_DEPLOYED_ENV_VALUES = {"production", "prod", "staging", "deployed", "cloud"}
+_LOCAL_ENV_VALUES = {"development", "dev", "local", "test"}
+_LOCAL_HOSTNAMES = {"localhost", "127.0.0.1", "0.0.0.0", "::1"}
+_CLOUD_MARKER_ENV_VARS = (
+    "STREAMLIT_SHARING_MODE",
+    "STREAMLIT_CLOUD",
+    "IS_STREAMLIT_CLOUD",
+    "RENDER",
+    "RAILWAY_ENVIRONMENT",
+    "FLY_APP_NAME",
+    "K_SERVICE",
+    "HEROKU_APP_NAME",
+)
+
+
+@dataclass(frozen=True)
+class BackendURLConfig:
+    """Resolved and validated frontend->backend URL configuration."""
+
+    url: str | None
+    display_url: str
+    source: str
+    is_deployed: bool
+    is_valid: bool
+    error_message: str | None = None
+
+
+def _read_streamlit_secret(
+    key: str,
+    secrets_mapping: Mapping[str, Any] | None = None,
+) -> str | None:
+    """Safely read a string key from Streamlit secrets without failing outside Streamlit."""
+    try:
+        if secrets_mapping is not None:
+            val = secrets_mapping.get(key)
+        else:
+            import streamlit as st
+
+            secrets_obj = getattr(st, "secrets", None)
+            if secrets_obj is None:
+                return None
+            val = secrets_obj.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    except Exception:
+        return None
+    return None
+
+
+def sanitize_backend_url(url: str | None) -> str:
+    """Return a clean scheme://host[:port][path] endpoint string without credentials or query secrets."""
+    if not url or not isinstance(url, str) or not url.strip():
+        return "unconfigured endpoint"
+    raw = url.strip()
+    try:
+        parsed = urlsplit(raw)
+    except ValueError:
+        return "invalid endpoint URL"
+
+    if not parsed.scheme or not parsed.hostname:
+        return "invalid endpoint URL"
+
+    host = parsed.hostname
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    try:
+        port = parsed.port
+    except ValueError:
+        return "invalid endpoint URL"
+
+    netloc = f"{host}:{port}" if port is not None else host
+    path = parsed.path.rstrip("/")
+    return f"{parsed.scheme.lower()}://{netloc}{path}"
+
+
+def is_deployed_environment(
+    env: Mapping[str, str] | None = None,
+    secrets: Mapping[str, Any] | None = None,
+) -> bool:
+    """Detect deployed/cloud runtimes vs local development."""
+    env_map = env if env is not None else os.environ
+    explicit_env = (
+        (env_map.get("LIFEADMIN_ENV") or "")
+        or (env_map.get("APP_ENV") or "")
+        or (_read_streamlit_secret("LIFEADMIN_ENV", secrets) or "")
+        or (_read_streamlit_secret("APP_ENV", secrets) or "")
+    ).strip().lower()
+
+    if explicit_env in _DEPLOYED_ENV_VALUES:
+        return True
+    if explicit_env in _LOCAL_ENV_VALUES:
+        return False
+
+    require_public = (
+        (env_map.get("LIFEADMIN_REQUIRE_PUBLIC_BACKEND") or "")
+        or (_read_streamlit_secret("LIFEADMIN_REQUIRE_PUBLIC_BACKEND", secrets) or "")
+    ).strip().lower()
+    if require_public == "true":
+        return True
+
+    for marker in _CLOUD_MARKER_ENV_VARS:
+        if str(env_map.get(marker) or "").strip():
+            return True
+
+    if env is None and Path("/mount/src").exists():
+        return True
+
+    return False
+
+
+def _is_local_or_private_host(hostname: str) -> bool:
+    clean = hostname.strip().lower().strip("[]")
+    if clean in _LOCAL_HOSTNAMES or clean.endswith(".local") or clean.endswith(".localhost"):
+        return True
+    try:
+        ip_obj = ipaddress.ip_address(clean)
+        return (
+            ip_obj.is_loopback
+            or ip_obj.is_private
+            or ip_obj.is_unspecified
+            or ip_obj.is_link_local
+        )
+    except ValueError:
+        return False
+
+
+def validate_backend_url(
+    raw_url: str | None,
+    *,
+    require_public_https: bool,
+) -> tuple[bool, str | None, str | None]:
+    """Validate and normalize a FastAPI backend URL."""
+    clean = str(raw_url or "").strip()
+    if not clean:
+        return False, None, "Backend URL cannot be empty."
+
+    try:
+        parsed = urlsplit(clean)
+    except ValueError:
+        return False, None, "Backend URL is not a valid HTTP/HTTPS URL."
+
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in {"http", "https"} or not parsed.hostname:
+        return False, None, "Backend URL must start with http:// or https:// and include a valid host."
+
+    if parsed.username or parsed.password:
+        return False, None, "Backend URL must not include embedded credentials or secrets."
+
+    try:
+        _ = parsed.port
+    except ValueError:
+        return False, None, "Backend URL contains an invalid port."
+
+    if require_public_https:
+        if scheme != "https":
+            return (
+                False,
+                None,
+                "Deployed environments require an HTTPS backend URL (https://...) in LIFEADMIN_API_URL.",
+            )
+        if _is_local_or_private_host(parsed.hostname):
+            return (
+                False,
+                None,
+                "Deployed environments cannot use a localhost, loopback, or private IP backend URL. "
+                "Configure LIFEADMIN_API_URL with your public HTTPS FastAPI domain.",
+            )
+
+    normalized = sanitize_backend_url(clean)
+    return True, normalized, None
+
+
+def resolve_backend_url_config(
+    env: Mapping[str, str] | None = None,
+    secrets: Mapping[str, Any] | None = None,
+) -> BackendURLConfig:
+    """
+    Resolve FastAPI backend URL from environment variables or Streamlit secrets.
+
+    Falls back to http://127.0.0.1:8000 ONLY in local development; deployed environments
+    must provide a valid public HTTPS LIFEADMIN_API_URL.
+    """
+    env_map = env if env is not None else os.environ
+    deployed = is_deployed_environment(env_map, secrets)
+
+    env_val = str(env_map.get("LIFEADMIN_API_URL") or "").strip()
+    secret_val = _read_streamlit_secret("LIFEADMIN_API_URL", secrets) or ""
+
+    if env_val:
+        raw_val = env_val
+        source = "environment"
+    elif secret_val:
+        raw_val = secret_val
+        source = "streamlit_secrets"
+    else:
+        raw_val = ""
+        source = "missing"
+
+    if raw_val:
+        valid, norm_url, err = validate_backend_url(raw_val, require_public_https=deployed)
+        if not valid:
+            return BackendURLConfig(
+                url=None,
+                display_url=sanitize_backend_url(raw_val),
+                source="invalid",
+                is_deployed=deployed,
+                is_valid=False,
+                error_message=err,
+            )
+        return BackendURLConfig(
+            url=norm_url,
+            display_url=norm_url or "unconfigured endpoint",
+            source=source,
+            is_deployed=deployed,
+            is_valid=True,
+            error_message=None,
+        )
+
+    if deployed:
+        return BackendURLConfig(
+            url=None,
+            display_url="unconfigured endpoint",
+            source="missing",
+            is_deployed=True,
+            is_valid=False,
+            error_message=(
+                "FastAPI backend URL is not configured for this deployed environment. "
+                "Set LIFEADMIN_API_URL in your deployment environment variables or Streamlit secrets "
+                "to a public HTTPS backend URL (for example, https://api.example.com)."
+            ),
+        )
+
+    return BackendURLConfig(
+        url=LOCAL_DEV_FALLBACK_URL,
+        display_url=LOCAL_DEV_FALLBACK_URL,
+        source="development_fallback",
+        is_deployed=False,
+        is_valid=True,
+        error_message=None,
+    )
+
+
+def get_default_backend_url() -> str:
+    """Return configured backend URL or development fallback when local."""
+    cfg = resolve_backend_url_config()
+    return cfg.url or ""
+
+
+DEFAULT_BACKEND_URL = get_default_backend_url()
 
 
 class APIError(Exception):
@@ -33,11 +287,30 @@ class LifeAdminAPIClient:
 
     def __init__(
         self,
-        base_url: str = DEFAULT_BACKEND_URL,
+        base_url: str | None = None,
         timeout: float = 15.0,
         auth_token: str | None = None,
     ) -> None:
-        self.base_url = base_url.rstrip("/")
+        if base_url is None:
+            cfg = resolve_backend_url_config()
+            if not cfg.is_valid or not cfg.url:
+                raise APIError(
+                    cfg.error_message or "FastAPI backend URL is not configured.",
+                    is_connection_error=True,
+                )
+            resolved_url = cfg.url
+        else:
+            clean = str(base_url).strip()
+            valid, norm_url, err = validate_backend_url(clean, require_public_https=False)
+            if not valid or not norm_url:
+                raise APIError(
+                    err or "Invalid FastAPI backend URL.",
+                    is_connection_error=True,
+                )
+            resolved_url = norm_url
+
+        self.base_url = resolved_url.rstrip("/")
+        self.display_url = sanitize_backend_url(self.base_url)
         self.timeout = timeout
         self.auth_token = auth_token
         self._client = httpx.Client(
@@ -89,18 +362,18 @@ class LifeAdminAPIClient:
             )
         except httpx.ConnectError as exc:
             raise APIError(
-                f"Cannot reach LifeAdmin backend at {self.base_url}. "
-                "Verify the FastAPI server is running.",
+                f"Cannot reach FastAPI backend at {self.display_url}. "
+                "Verify the backend service is running and LIFEADMIN_API_URL is reachable.",
                 is_connection_error=True,
             ) from exc
         except httpx.TimeoutException as exc:
             raise APIError(
-                f"Request to {path} timed out after {timeout or self.timeout:.0f}s.",
+                f"Request to {self.display_url}{path} timed out after {timeout or self.timeout:.0f}s.",
                 is_connection_error=True,
             ) from exc
         except httpx.HTTPError as exc:
             raise APIError(
-                f"HTTP client error while calling {path}: {exc}",
+                f"Connection error while calling {self.display_url}{path} ({type(exc).__name__}).",
                 is_connection_error=True,
             ) from exc
 
@@ -226,16 +499,20 @@ class LifeAdminAPIClient:
             )
         except httpx.ConnectError as exc:
             raise APIError(
-                f"Cannot reach LifeAdmin backend at {self.base_url}. Verify the FastAPI server is running.",
+                f"Cannot reach FastAPI backend at {self.display_url}. "
+                "Verify the backend service is running and LIFEADMIN_API_URL is reachable.",
                 is_connection_error=True,
             ) from exc
         except httpx.TimeoutException as exc:
             raise APIError(
-                f"Request to {path} timed out after {timeout:.0f}s.",
+                f"Request to {self.display_url}{path} timed out after {timeout:.0f}s.",
                 is_connection_error=True,
             ) from exc
         except httpx.HTTPError as exc:
-            raise APIError(f"HTTP error while calling {path}: {exc}", is_connection_error=True) from exc
+            raise APIError(
+                f"Connection error while calling {self.display_url}{path} ({type(exc).__name__}).",
+                is_connection_error=True,
+            ) from exc
 
         if response.status_code >= 400:
             try:

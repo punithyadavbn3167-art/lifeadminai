@@ -4,9 +4,10 @@ import logging
 
 from contextlib import asynccontextmanager, suppress
 from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from auth.config import REQUIRE_HTTPS
+from auth.config import CORS_ALLOW_ORIGIN_REGEX, REQUIRE_HTTPS, get_cors_allow_origins
 from auth.routes import router as auth_router
 from voice.routes import router as voice_router
 from whatsapp.webhook import router as whatsapp_router
@@ -120,6 +121,15 @@ app = FastAPI(
     description="WhatsApp-based Personal AI Assistant",
     version="1.0.0",
     lifespan=lifespan
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=get_cors_allow_origins(),
+    allow_origin_regex=CORS_ALLOW_ORIGIN_REGEX,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 
 

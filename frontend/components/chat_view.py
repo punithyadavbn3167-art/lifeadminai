@@ -8,7 +8,7 @@ from typing import Any
 
 import streamlit as st
 
-from api_client import APIError, LifeAdminAPIClient
+from api_client import APIError, LifeAdminAPIClient, sanitize_backend_url
 from components.utils import (
     DISPLAY_TZ,
     escape_html,
@@ -296,7 +296,8 @@ def render_chat_view(
     if not backend_online:
         st.error(
             "LifeAdmin FastAPI backend is offline or unreachable at "
-            f"`{api_client.base_url}`. Start the backend server and refresh."
+            f"`{sanitize_backend_url(api_client.base_url)}`. "
+            "Check that the backend server is running and LIFEADMIN_API_URL is reachable."
         )
 
     robot_uri = robot_avatar_data_uri()

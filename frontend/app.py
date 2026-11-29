@@ -10,7 +10,12 @@ from typing import Any
 import streamlit as st
 import streamlit.components.v1 as components
 
-from api_client import APIError, DEFAULT_BACKEND_URL, LifeAdminAPIClient
+from api_client import (
+    APIError,
+    BackendURLConfig,
+    LifeAdminAPIClient,
+    resolve_backend_url_config,
+)
 from components.auth_view import perform_logout, render_auth_view
 from components.chat_view import render_chat_view
 from components.preferences_view import render_preferences_view
@@ -88,9 +93,10 @@ def _sync_auth_cookie() -> None:
         )
 
 
-def _init_state() -> None:
-    if "backend_url" not in st.session_state:
-        st.session_state["backend_url"] = DEFAULT_BACKEND_URL
+def _init_state(backend_cfg: BackendURLConfig) -> None:
+    if not st.session_state.get("backend_url_custom"):
+        st.session_state["backend_url"] = backend_cfg.url or ""
+        st.session_state["backend_url_source"] = backend_cfg.source
     if "api_timeout" not in st.session_state:
         st.session_state["api_timeout"] = 15
     if "active_view" not in st.session_state:
@@ -162,13 +168,36 @@ def _resolve_authenticated_user(api_client: LifeAdminAPIClient) -> tuple[bool, b
 
 def main() -> None:
     _load_css()
-    _init_state()
+    backend_cfg = resolve_backend_url_config()
+    _init_state(backend_cfg)
 
-    api_client = _get_api_client(
-        base_url=st.session_state["backend_url"],
-        timeout=float(st.session_state["api_timeout"]),
-        auth_token=st.session_state.get("auth_token"),
-    )
+    configured_url = str(st.session_state.get("backend_url") or "").strip()
+    if (not backend_cfg.is_valid and not st.session_state.get("backend_url_custom")) or not configured_url:
+        render_auth_view(
+            api_client=None,
+            backend_online=False,
+            auth_notice=None,
+            config_error=backend_cfg.error_message
+            or "FastAPI backend URL is not configured.",
+        )
+        _sync_auth_cookie()
+        return
+
+    try:
+        api_client = _get_api_client(
+            base_url=configured_url,
+            timeout=float(st.session_state["api_timeout"]),
+            auth_token=st.session_state.get("auth_token"),
+        )
+    except APIError as err:
+        render_auth_view(
+            api_client=None,
+            backend_online=False,
+            auth_notice=None,
+            config_error=err.message,
+        )
+        _sync_auth_cookie()
+        return
 
     backend_online, is_authenticated, auth_notice = _resolve_authenticated_user(api_client)
     if not is_authenticated:

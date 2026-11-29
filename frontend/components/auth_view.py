@@ -6,7 +6,7 @@ from typing import Any
 
 import streamlit as st
 
-from api_client import APIError, LifeAdminAPIClient
+from api_client import APIError, LifeAdminAPIClient, sanitize_backend_url
 from components.utils import escape_html, render_html, robot_avatar_data_uri
 
 
@@ -51,9 +51,10 @@ def perform_logout(api_client: LifeAdminAPIClient) -> None:
 
 
 def render_auth_view(
-    api_client: LifeAdminAPIClient,
+    api_client: LifeAdminAPIClient | None,
     backend_online: bool,
     auth_notice: str | None = None,
+    config_error: str | None = None,
 ) -> None:
     """Render the Sign In / Create Account gate for unauthenticated visitors."""
     # Hide the sidebar completely on the login screen so unauthenticated users only see auth UI.
@@ -106,10 +107,13 @@ def render_auth_view(
             unsafe_allow_html=True,
         )
 
-        if not backend_online:
+        if config_error:
+            st.error(config_error)
+        elif not backend_online and api_client is not None:
+            safe_endpoint = sanitize_backend_url(api_client.base_url)
             st.error(
-                f"Cannot reach FastAPI backend at `{api_client.base_url}`. "
-                "Start the backend server before signing in."
+                f"Cannot reach FastAPI backend at `{safe_endpoint}`. "
+                "Verify the FastAPI server is running and LIFEADMIN_API_URL is reachable."
             )
 
         if auth_notice:
@@ -136,7 +140,7 @@ def render_auth_view(
                     use_container_width=True,
                     disabled=not backend_online,
                 )
-                if submitted:
+                if submitted and api_client is not None:
                     clean_user = username.strip()
                     if not clean_user or not password:
                         st.error("Please enter both username and password.")
@@ -179,7 +183,7 @@ def render_auth_view(
                     use_container_width=True,
                     disabled=not backend_online,
                 )
-                if reg_submitted:
+                if reg_submitted and api_client is not None:
                     clean_reg_user = reg_username.strip()
                     if not clean_reg_user or not reg_password:
                         st.error("Username and password are required.")
