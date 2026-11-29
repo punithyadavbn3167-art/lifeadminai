@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="laGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#00A884"/>
+      <stop offset="100%" stop-color="#008069"/>
+    </linearGradient>
+  </defs>
+  <path d="M32 6C17.64 6 6 16.95 6 30.45c0 4.95 1.58 9.55 4.28 13.41L7.5 56.5l13.15-3.44A26.7 26.7 0 0 0 32 54.9c14.36 0 26-10.95 26-24.45S46.36 6 32 6Z" fill="url(#laGrad)"/>
+  <path d="M23.5 31.2l5.8 5.8 11.7-12.2" stroke="#FFFFFF" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="46.5" cy="17.5" r="4.5" fill="#D9FDD3" stroke="#008069" stroke-width="2"/>
+</svg>

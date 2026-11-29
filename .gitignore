@@ -1,0 +1,44 @@
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Python cache and tests
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Virtual environments
+venv/
+.venv/
+
+# Node dependencies and builds
+node_modules/
+dist/
+build/
+
+# Test files
+tests/
+test/
+*.test.js
+*.spec.js
+*.test.jsx
+*.spec.jsx
+
+# IDE
+.vscode/
+.idea/
+
+# Logs and databases
+*.log
+*.db
+*.sqlite3
+
+# Temporary files
+*.tmp
+*.bak
+
+backend/agents/workflow_wrong_backup.py
+fbd

@@ -1,0 +1,619 @@
+/* LifeAdmin AI — Light WhatsApp Web ChatApp Theme */
+
+:root {
+  --wa-brand-deep: #115E48;
+  --wa-brand-btn: #0E7C5B;
+  --wa-brand-btn-hover: #095C43;
+  --wa-green-bright: #16A34A;
+  --wa-active-mint: #E7F8EE;
+  --wa-bubble-user: #D9FDD3;
+  --wa-bubble-ai: #FFFFFF;
+  --wa-chat-bg: #EFEAE2;
+  --wa-panel-bg: #FFFFFF;
+  --wa-border: #E5E7EB;
+  --wa-border-strong: #D1D5DB;
+  --wa-text-primary: #111B21;
+  --wa-text-secondary: #374151;
+  --wa-text-muted: #4B5563;
+  --wa-shadow: 0 1px 2px rgba(17, 24, 39, 0.09);
+  --wa-focus-ring: 0 0 0 3px rgba(14, 124, 91, 0.35);
+}
+
+html, body, [class*="css"] {
+  font-family: "Segoe UI", "Inter", -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+  color: var(--wa-text-primary);
+  font-size: 15px;
+}
+
+.stApp {
+  background-color: #EAE6DF !important;
+}
+
+/* Hide default Streamlit deploy bar & top header gap */
+header[data-testid="stHeader"] {
+  background: transparent !important;
+  height: 0 !important;
+  min-height: 0 !important;
+}
+
+[data-testid="stToolbar"],
+#MainMenu,
+footer {
+  visibility: hidden !important;
+  display: none !important;
+}
+
+.block-container {
+  padding-top: 0.75rem !important;
+  padding-bottom: 0.35rem !important;
+  padding-left: 1rem !important;
+  padding-right: 1rem !important;
+  max-width: 1280px;
+}
+
+/* Accessible keyboard focus rings */
+button:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2.5px solid var(--wa-brand-btn) !important;
+  outline-offset: 2px !important;
+  box-shadow: var(--wa-focus-ring) !important;
+}
+
+/* ---------------- Left Sidebar ---------------- */
+section[data-testid="stSidebar"] {
+  background-color: #FFFFFF !important;
+  border-right: 1px solid var(--wa-border-strong);
+  min-width: 300px;
+}
+
+section[data-testid="stSidebar"] > div:first-child,
+section[data-testid="stSidebar"] [data-testid="stSidebarUserContent"] {
+  padding-top: 0 !important;
+}
+
+section[data-testid="stSidebar"] [data-testid="stVerticalBlock"] {
+  gap: 0.36rem !important;
+}
+
+.la-sidebar-banner {
+  background: linear-gradient(135deg, #115E48 0%, #0B4635 100%);
+  color: #FFFFFF;
+  padding: 13px 16px;
+  margin: 0 -1rem 8px -1rem;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  box-shadow: 0 2px 6px rgba(17, 94, 72, 0.18);
+}
+
+.la-banner-title {
+  font-size: 1.08rem;
+  font-weight: 700;
+  color: #FFFFFF;
+  line-height: 1.2;
+}
+
+.la-banner-tagline {
+  font-size: 0.75rem;
+  color: #D1FAE5;
+  font-weight: 500;
+  margin-top: 2px;
+}
+
+.la-section-label {
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: var(--wa-text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  margin: 4px 2px 2px 2px;
+}
+
+/* Sidebar search input with high-contrast placeholder */
+section[data-testid="stSidebar"] [data-testid="stTextInput"] input {
+  background-color: #F3F4F6 !important;
+  border: 1px solid var(--wa-border-strong) !important;
+  border-radius: 10px !important;
+  font-size: 0.88rem !important;
+  color: var(--wa-text-primary) !important;
+  min-height: 38px !important;
+}
+
+section[data-testid="stSidebar"] [data-testid="stTextInput"] input::placeholder {
+  color: #6B7280 !important;
+  opacity: 1 !important;
+}
+
+/* Primary New Chat button */
+.st-key-btn_new_conv button {
+  background-color: var(--wa-brand-btn) !important;
+  border: none !important;
+  color: #FFFFFF !important;
+  font-weight: 600 !important;
+  border-radius: 10px !important;
+  min-height: 40px !important;
+}
+
+.st-key-btn_new_conv button:hover {
+  background-color: var(--wa-brand-btn-hover) !important;
+}
+
+/* Clean WhatsApp-style conversation list buttons */
+div[class*="st-key-select_conv_"] button {
+  background: #FFFFFF !important;
+  border: 1px solid #EEF0F2 !important;
+  border-radius: 10px !important;
+  color: var(--wa-text-primary) !important;
+  text-align: left !important;
+  justify-content: flex-start !important;
+  padding: 8px 11px !important;
+  min-height: 50px !important;
+  line-height: 1.32 !important;
+}
+
+div[class*="st-key-select_conv_"] button:hover {
+  background: #F5F6F6 !important;
+  border-color: #D1D5DB !important;
+}
+
+div[class*="st-key-select_conv_"] button[kind="primary"] {
+  background: var(--wa-active-mint) !important;
+  border: 1px solid #86EFAC !important;
+  border-left: 4px solid var(--wa-brand-btn) !important;
+  color: var(--wa-text-primary) !important;
+}
+
+div[class*="st-key-select_conv_"] button p {
+  font-size: 0.83rem !important;
+  margin: 0 !important;
+  white-space: pre-wrap !important;
+  color: var(--wa-text-primary) !important;
+}
+
+/* Sidebar navigation pills */
+div[class*="st-key-nav_"] button {
+  min-height: 35px !important;
+  border-radius: 8px !important;
+  font-size: 0.83rem !important;
+  font-weight: 600 !important;
+}
+
+div[class*="st-key-nav_"] button[kind="secondary"] {
+  background: #F8FAFC !important;
+  border: 1px solid #E5E7EB !important;
+  color: var(--wa-text-secondary) !important;
+}
+
+div[class*="st-key-nav_"] button[kind="secondary"]:hover {
+  background: #F1F5F9 !important;
+  color: var(--wa-text-primary) !important;
+}
+
+div[class*="st-key-nav_"] button[kind="primary"] {
+  background: var(--wa-brand-btn) !important;
+  border: 1px solid var(--wa-brand-btn) !important;
+  color: #FFFFFF !important;
+}
+
+/* ---------------- Main Chat Header ---------------- */
+.la-chat-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: #FFFFFF;
+  border: 1px solid var(--wa-border-strong);
+  border-bottom: 1px solid var(--wa-border);
+  border-radius: 12px 12px 0 0;
+  padding: 10px 16px;
+}
+
+.la-chat-header-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.la-chat-title {
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--wa-text-primary);
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.la-status-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.78rem;
+  color: var(--wa-text-muted);
+  margin-top: 2px;
+}
+
+.la-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  display: inline-block;
+}
+
+.la-dot-online { background: #16A34A; }
+.la-dot-offline { background: #DC2626; }
+
+/* ---------------- WhatsApp Doodle Wallpaper Chat Canvas ---------------- */
+.st-key-chat_feed_box {
+  height: calc(100vh - 215px) !important;
+  min-height: 360px !important;
+  max-height: 700px !important;
+  overflow-y: auto !important;
+  background-color: #EFEAE2 !important;
+  background-image: url("data:image/svg+xml,%3Csvg width='120' height='120' viewBox='0 0 120 120' xmlns='http://www.w3.org/2000/svg'%3E%3Cg fill='none' stroke='%239ca3af' stroke-opacity='0.18' stroke-width='1.3'%3E%3Crect x='14' y='16' width='16' height='14' rx='3'/%3E%3Cpath d='M18 13v5M26 13v5M14 21h16'/%3E%3Ccircle cx='78' cy='24' r='8'/%3E%3Cpath d='M78 20v4l3 2'/%3E%3Cpath d='M22 72a6 6 0 0 1 12 0v5l2 2H20l2-2v-5Z'/%3E%3Cpath d='M70 76l4 4 8-9'/%3E%3Crect x='66' y='66' width='20' height='18' rx='4'/%3E%3Ccircle cx='104' cy='50' r='5'/%3E%3Cpath d='M44 46h12M44 50h8'/%3E%3C/g%3E%3C/svg%3E") !important;
+  border: 1px solid var(--wa-border-strong) !important;
+  border-top: none !important;
+  border-radius: 0 0 12px 12px !important;
+  padding: 14px 18px !important;
+  margin-bottom: 8px !important;
+}
+
+.la-date-divider {
+  display: flex;
+  justify-content: center;
+  margin: 4px 0 10px 0;
+}
+
+.la-date-pill {
+  background: rgba(255, 255, 255, 0.94);
+  color: var(--wa-text-secondary);
+  font-size: 0.73rem;
+  font-weight: 600;
+  padding: 4px 12px;
+  border-radius: 8px;
+  box-shadow: 0 1px 1px rgba(17, 24, 39, 0.08);
+}
+
+/* ---------------- Chat Bubbles ---------------- */
+.la-msg-row {
+  display: flex;
+  width: 100%;
+  margin-bottom: 10px;
+}
+
+.la-msg-row-user {
+  justify-content: flex-end;
+}
+
+.la-msg-row-assistant {
+  justify-content: flex-start;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.la-msg-avatar {
+  width: 34px !important;
+  min-width: 34px !important;
+  height: 34px !important;
+  border-radius: 50%;
+  flex-shrink: 0;
+  margin-top: 2px;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+  background: #FFFFFF;
+}
+
+.la-bubble {
+  position: relative;
+  max-width: 74%;
+  padding: 10px 14px 7px 14px;
+  box-shadow: var(--wa-shadow);
+  font-size: 0.92rem;
+  line-height: 1.46;
+  word-wrap: break-word;
+}
+
+.la-bubble-user {
+  background-color: var(--wa-bubble-user);
+  color: var(--wa-text-primary);
+  border-radius: 12px 2px 12px 12px;
+  margin-right: 6px;
+}
+
+.la-bubble-user::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: -7px;
+  width: 0;
+  height: 0;
+  border-top: 9px solid var(--wa-bubble-user);
+  border-right: 8px solid transparent;
+}
+
+.la-bubble-assistant {
+  background-color: var(--wa-bubble-ai);
+  color: var(--wa-text-primary);
+  border-radius: 2px 12px 12px 12px;
+  border: 1px solid rgba(17, 24, 39, 0.06);
+}
+
+.la-bubble-assistant::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: -7px;
+  width: 0;
+  height: 0;
+  border-top: 9px solid #FFFFFF;
+  border-left: 8px solid transparent;
+}
+
+.la-msg-body {
+  white-space: pre-wrap;
+  color: var(--wa-text-primary);
+}
+
+.la-msg-inline-footer {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 5px;
+  margin-top: 4px;
+  font-size: 0.72rem;
+  color: var(--wa-text-muted);
+}
+
+.la-ticks {
+  color: #0284C7;
+  font-weight: 700;
+  font-size: 0.76rem;
+}
+
+/* Inset Reminder / Plan Details Box */
+.la-detail-box {
+  background: #F9FAFB;
+  border: 1px solid #E5E7EB;
+  border-radius: 10px;
+  padding: 11px 14px;
+  margin: 10px 0;
+}
+
+.la-detail-header {
+  font-size: 0.92rem;
+  font-weight: 700;
+  color: var(--wa-text-primary);
+  margin-bottom: 8px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.la-detail-row {
+  font-size: 0.87rem;
+  color: var(--wa-text-primary);
+  margin-bottom: 5px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.la-detail-row:last-child {
+  margin-bottom: 0;
+}
+
+.la-ask-line {
+  font-size: 0.92rem;
+  font-weight: 700;
+  color: var(--wa-text-primary);
+  margin-top: 6px;
+}
+
+.la-success-pill {
+  background: #E7F8EE;
+  border: 1px solid #86EFAC;
+  color: #065F46;
+  border-radius: 8px;
+  padding: 7px 11px;
+  font-size: 0.84rem;
+  font-weight: 600;
+  margin-top: 8px;
+  display: inline-block;
+}
+
+.la-success-pill code,
+.la-task-meta code,
+.la-wf-sub code {
+  background: #D1FAE5 !important;
+  color: #065F46 !important;
+  padding: 2px 6px !important;
+  border-radius: 5px !important;
+  font-weight: 700 !important;
+}
+
+/* AI Proposal Bubble Container with Approve/Reject */
+div[class*="st-key-ai_proposal_bubble_"] {
+  position: relative;
+  background-color: #FFFFFF !important;
+  border: 1px solid rgba(17, 24, 39, 0.08) !important;
+  border-radius: 2px 12px 12px 12px !important;
+  box-shadow: var(--wa-shadow) !important;
+  padding: 12px 15px 10px 15px !important;
+  max-width: 540px !important;
+  margin-bottom: 10px !important;
+}
+
+div[class*="st-key-"][class*="_approve_"] button {
+  background-color: var(--wa-brand-btn) !important;
+  border: 1px solid var(--wa-brand-btn) !important;
+  color: #FFFFFF !important;
+  font-weight: 600 !important;
+  border-radius: 8px !important;
+  min-height: 40px !important;
+}
+
+div[class*="st-key-"][class*="_approve_"] button:hover {
+  background-color: var(--wa-brand-btn-hover) !important;
+}
+
+div[class*="st-key-"][class*="_reject_"] button {
+  background-color: #FEF2F2 !important;
+  border: 1px solid #FCA5A5 !important;
+  color: #B91C1C !important;
+  font-weight: 600 !important;
+  border-radius: 8px !important;
+  min-height: 40px !important;
+}
+
+div[class*="st-key-"][class*="_reject_"] button:hover {
+  background-color: #FEE2E2 !important;
+}
+
+/* Starter prompt pills */
+div[class*="st-key-starter_"] button {
+  background: #FFFFFF !important;
+  border: 1px solid #D1D5DB !important;
+  color: var(--wa-text-primary) !important;
+  border-radius: 999px !important;
+  font-size: 0.83rem !important;
+  min-height: 38px !important;
+}
+
+div[class*="st-key-starter_"] button:hover {
+  background: var(--wa-active-mint) !important;
+  border-color: var(--wa-brand-btn) !important;
+}
+
+/* Standalone workflow & panel cards */
+.la-wf-card {
+  background: #FFFFFF;
+  border: 1px solid var(--wa-border-strong);
+  border-left: 4px solid var(--wa-brand-btn);
+  border-radius: 10px;
+  padding: 14px 16px;
+  margin: 6px 0 8px 0;
+  box-shadow: var(--wa-shadow);
+}
+
+.la-wf-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.la-wf-title {
+  font-size: 0.95rem;
+  font-weight: 700;
+  color: var(--wa-text-primary);
+}
+
+.la-wf-sub {
+  font-size: 0.78rem;
+  color: var(--wa-text-muted);
+  margin-top: 2px;
+}
+
+.la-badge {
+  display: inline-block;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 0.71rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.la-badge-pending { background: #FEF3C7; color: #92400E; }
+.la-badge-success { background: #D1FAE5; color: #065F46; }
+.la-badge-warning { background: #FFEDD5; color: #9A3412; }
+.la-badge-danger { background: #FEE2E2; color: #991B1B; }
+.la-badge-info { background: #E0F2FE; color: #075985; }
+.la-badge-neutral { background: #F1F5F9; color: #334155; }
+
+.la-task-row {
+  background: #F8FAFB;
+  border: 1px solid var(--wa-border);
+  border-radius: 8px;
+  padding: 9px 12px;
+  margin-bottom: 6px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+}
+
+.la-task-title {
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: var(--wa-text-primary);
+}
+
+.la-task-meta {
+  font-size: 0.76rem;
+  color: var(--wa-text-muted);
+  margin-top: 2px;
+}
+
+.la-notice-sim {
+  background: #FFFBEB;
+  border: 1px solid #FDE68A;
+  color: #92400E;
+  border-radius: 10px;
+  padding: 10px 14px;
+  font-size: 0.85rem;
+  margin-bottom: 12px;
+}
+
+.la-panel-surface {
+  background: #FFFFFF;
+  border: 1px solid var(--wa-border-strong);
+  border-radius: 12px;
+  padding: 16px 18px;
+  box-shadow: var(--wa-shadow);
+  margin-bottom: 12px;
+}
+
+/* Light WhatsApp-style bottom composer bar */
+[data-testid="stBottom"],
+[data-testid="stBottom"] > div {
+  background-color: #F0F2F5 !important;
+  border-top: 1px solid #E5E7EB !important;
+}
+
+[data-testid="stChatInput"],
+[data-testid="stChatInput"] > div {
+  background-color: #FFFFFF !important;
+  border: 1px solid #D1D5DB !important;
+  border-radius: 22px !important;
+  box-shadow: 0 1px 2px rgba(17, 24, 39, 0.05) !important;
+}
+
+[data-testid="stChatInput"] textarea {
+  background-color: #FFFFFF !important;
+  font-size: 0.94rem !important;
+  color: #111B21 !important;
+}
+
+[data-testid="stChatInput"] textarea::placeholder {
+  color: #6B7280 !important;
+  opacity: 1 !important;
+}
+
+[data-testid="stChatInput"] button {
+  background-color: var(--wa-brand-btn) !important;
+  color: #FFFFFF !important;
+  border-radius: 50% !important;
+}
+
+@media (max-width: 768px) {
+  .la-bubble {
+    max-width: 88%;
+  }
+  .st-key-chat_feed_box {
+    height: calc(100vh - 220px) !important;
+  }
+}
