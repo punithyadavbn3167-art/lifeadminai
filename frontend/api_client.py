@@ -118,8 +118,11 @@ def is_deployed_environment(
         if str(env_map.get(marker) or "").strip():
             return True
 
-    if env is None and Path("/mount/src").exists():
-        return True
+    if env is None or env is os.environ:
+        if Path("/mount/src").exists():
+            return True
+        if str(Path(__file__).resolve()).replace("\\", "/").startswith("/mount/src/"):
+            return True
 
     return False
 
