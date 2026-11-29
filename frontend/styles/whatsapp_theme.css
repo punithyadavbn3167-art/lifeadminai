@@ -29,14 +29,42 @@ html, body, [class*="css"] {
   background-color: #EAE6DF !important;
 }
 
-/* Hide default Streamlit deploy bar & top header gap */
+/* Keep Streamlit header transparent while preserving sidebar expand/collapse button */
 header[data-testid="stHeader"] {
   background: transparent !important;
-  height: 0 !important;
-  min-height: 0 !important;
+  pointer-events: none !important;
+  height: auto !important;
+  min-height: 2.75rem !important;
 }
 
-[data-testid="stToolbar"],
+header[data-testid="stHeader"] [data-testid="stExpandSidebarButton"],
+header[data-testid="stHeader"] [data-testid="collapsedControl"],
+[data-testid="stExpandSidebarButton"],
+[data-testid="stSidebarCollapseButton"],
+[data-testid="collapsedControl"] {
+  pointer-events: auto !important;
+  visibility: visible !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  opacity: 1 !important;
+  background-color: #FFFFFF !important;
+  border: 1px solid var(--wa-border-strong) !important;
+  border-radius: 10px !important;
+  color: var(--wa-brand-deep) !important;
+  box-shadow: 0 2px 6px rgba(17, 24, 39, 0.12) !important;
+}
+
+header[data-testid="stHeader"] [data-testid="stExpandSidebarButton"]:hover,
+[data-testid="collapsedControl"]:hover {
+  background-color: var(--wa-active-mint) !important;
+  border-color: var(--wa-brand-btn) !important;
+}
+
+[data-testid="stAppDeployButton"],
+[data-testid="stMainMenu"],
+[data-testid="stToolbarActions"],
+[data-testid="stDecoration"],
 #MainMenu,
 footer {
   visibility: hidden !important;
@@ -44,11 +72,11 @@ footer {
 }
 
 .block-container {
-  padding-top: 0.75rem !important;
+  padding-top: 2.1rem !important;
   padding-bottom: 0.35rem !important;
   padding-left: 1rem !important;
   padding-right: 1rem !important;
-  max-width: 1280px;
+  max-width: 1360px;
 }
 
 /* Accessible keyboard focus rings */
@@ -65,7 +93,7 @@ textarea:focus-visible,
 section[data-testid="stSidebar"] {
   background-color: #FFFFFF !important;
   border-right: 1px solid var(--wa-border-strong);
-  min-width: 300px;
+  min-width: 0 !important;
 }
 
 section[data-testid="stSidebar"] > div:first-child,

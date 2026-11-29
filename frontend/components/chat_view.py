@@ -84,9 +84,25 @@ def _render_assistant_bubble(
     header_html = ""
     if msg_type == "workflow_execution" and workflow and workflow.get("status") == "COMPLETED":
         results = ((workflow.get("plan") or {}).get("last_execution") or {}).get("results") or []
-        bill_item = next((r for r in results if r.get("bill_id")), None)
-        rem_item = next((r for r in results if r.get("reminder_id")), None)
-        if bill_item or rem_item:
+        bill_item = next(
+            (r for r in results if r.get("bill_id") and not r.get("deleted_bill_id")),
+            None,
+        )
+        rem_item = next(
+            (
+                r
+                for r in results
+                if r.get("reminder_id") and r.get("reminder_status") != "CANCELLED"
+            ),
+            None,
+        )
+        is_destructive = any(
+            r.get("deleted_bill_id")
+            or r.get("reminder_status") == "CANCELLED"
+            or r.get("deleted_task_id")
+            for r in results
+        )
+        if bill_item or rem_item or is_destructive:
             lines = content.splitlines()
             headline = lines[0] if lines else "Completed successfully."
             subline = "\n".join(lines[1:]).strip()
@@ -98,12 +114,12 @@ def _render_assistant_bubble(
             )
             content = subline
             pills: list[str] = []
-            if bill_item:
+            if bill_item and not is_destructive:
                 pills.append(
                     f'<div class="la-success-pill">🧾 Bill ID: <code>{escape_html(bill_item["bill_id"][:12])}</code> '
                     f'<span style="font-weight:400;font-size:0.76rem;">(source: MANUAL)</span></div>'
                 )
-            if rem_item:
+            if rem_item and not is_destructive:
                 pills.append(
                     f'<div class="la-success-pill">📅 Reminder ID: <code>{escape_html(rem_item["reminder_id"][:12])}</code> '
                     f'<span style="font-weight:400;font-size:0.76rem;">(local queue • simulated delivery)</span></div>'
@@ -176,7 +192,7 @@ def _render_tts_control(
         st.audio(cached["bytes"], format=cached["mime_type"])
         return
 
-    btn_col, _ = st.columns([1.4, 5.6])
+    btn_col, _ = st.columns([1.8, 5.2])
     with btn_col:
         if st.button("🔊 Listen", key=f"tts_btn_{cache_key}", help="Play response with Gemini TTS"):
             with st.spinner("Generating voice audio..."):
@@ -324,7 +340,7 @@ def render_chat_view(
     status_text = "Online • Ready" if backend_online else "Offline • Backend unreachable"
 
     # Top header with live status, rename/delete menu, and Refresh button
-    hdr_col, menu_col, act_col = st.columns([5.3, 0.85, 1.15])
+    hdr_col, menu_col, act_col = st.columns([5.1, 0.85, 1.35])
     with hdr_col:
         st.markdown(
             render_html(f"""
