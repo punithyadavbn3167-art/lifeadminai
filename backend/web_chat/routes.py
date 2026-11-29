@@ -13,9 +13,14 @@ from auth.dependencies import get_current_user
 from integrations.base import IntegrationProviderError
 from integrations.gemini_provider import GeminiIntentProvider
 from integrations.gemini_voice_provider import GeminiVoiceProvider
-from agents.bill_agent import extract_notification_time, format_bill_query_response
+from agents.bill_agent import (
+    build_ambiguous_bill_lookup_reply,
+    extract_notification_time,
+    format_bill_query_response,
+)
 from agents.bill_store import get_user_bills, query_user_bills
 from agents.intent_detector import (
+    analyze_ambiguous_bill_statement,
     classify_local_bill_query,
     detect_intent,
     extract_local_bill_query,
@@ -39,6 +44,13 @@ from agents.preference_service import (
 )
 from agents.reminder_scheduler import schedule_bill_reminder
 from agents.reminder_worker import process_and_deliver_due_reminders
+from agents.task_agent import format_task_list_response
+from agents.task_store import (
+    complete_user_task,
+    get_task_by_id,
+    initialize_tasks_table,
+    list_user_tasks,
+)
 from agents.user_memory import delete_memory, get_memories, get_memory, save_memory
 from agents.whatsapp_notification_provider import WhatsAppCloudNotificationProvider
 from agents.workflow_service import (
@@ -175,6 +187,32 @@ def _format_permission_proposal(workflow_result: dict[str, Any]) -> str:
     tasks = plan.get("tasks") or []
     intents = [t.get("intent") for t in tasks]
 
+    if any(i in {"delete_bill", "cancel_reminder", "delete_task"} for i in intents):
+        found_parts: list[str] = []
+        missing_parts: list[str] = []
+        for t in tasks:
+            intent_t = t.get("intent")
+            ent = t.get("entities") or t.get("details") or {}
+            if ent.get("record_found") is False:
+                missing_parts.append(ent.get("not_found_reason") or f"No matching record found for {intent_t}.")
+                continue
+            if intent_t == "delete_bill":
+                amt = _format_currency_amount(ent.get("amount"), ent.get("currency"))
+                cat = str(ent.get("category") or "bill").replace("_", " ")
+                due = _format_pretty_date(ent.get("due_date"))
+                found_parts.append(f"Delete {cat} bill ({amt}, due {due})")
+            elif intent_t == "cancel_reminder":
+                prov = ent.get("provider") or "reminder"
+                due = _format_pretty_date(ent.get("due_date"))
+                found_parts.append(f"Cancel reminder for {prov} (due {due})")
+            elif intent_t == "delete_task":
+                title_t = ent.get("title") or ent.get("task_title") or "task"
+                found_parts.append(f'Remove task "{title_t}"')
+        summary_line = "I found these matching items and prepared a plan for your confirmation: " + "; ".join(found_parts) + "."
+        if missing_parts:
+            summary_line += "\n\nNote: " + " ".join(missing_parts)
+        return summary_line
+
     if "manual_bill_entry" in intents and "bill_reminder" in intents:
         return "Sure! I've prepared a plan to save your bill and schedule a reminder."
     if intents == ["manual_bill_entry"]:
@@ -189,6 +227,22 @@ def _format_permission_proposal(workflow_result: dict[str, Any]) -> str:
                 f"and prepared a reminder linked to it."
             )
         return f"Sure! I'll help you set a reminder for your {bill_type} bill."
+    if len(tasks) == 1 and tasks[0].get("intent") in {"create_task", "add_task"}:
+        entities = tasks[0].get("entities") or tasks[0].get("details") or {}
+        title = entities.get("title") or entities.get("task_title") or "your task"
+        due = entities.get("due_date")
+        if due:
+            due_pretty = _format_pretty_date(due)
+            return f'Sure! I\'ve prepared a task to "{title}" for {due_pretty}.'
+        return f'Sure! I\'ve prepared a task to "{title}".'
+    if len(tasks) == 1 and tasks[0].get("intent") == "create_reminder":
+        entities = tasks[0].get("entities") or tasks[0].get("details") or {}
+        title = entities.get("title") or entities.get("task_title") or "your task"
+        due = entities.get("due_date") or entities.get("reminder_date")
+        if due:
+            due_pretty = _format_pretty_date(due)
+            return f'Sure! I\'ve prepared a reminder to "{title}" on {due_pretty}.'
+        return f'Sure! I\'ve prepared a reminder to "{title}".'
     if len(tasks) == 1 and tasks[0].get("intent") == "document_management":
         return "Sure! I've prepared a task to organize your documents."
     return "Sure! I've prepared a plan based on your request."
@@ -219,8 +273,53 @@ def _format_web_execution_summary(result: dict[str, Any]) -> str:
     if status == "COMPLETED":
         execution = result.get("execution") or {}
         results = execution.get("results") or []
-        bill_item = next((r for r in results if r.get("bill_id")), None)
+
+        has_destructive = any(
+            r.get("deleted_bill_id")
+            or r.get("reminder_status") == "CANCELLED"
+            or r.get("deleted_task_id")
+            or r.get("skipped_not_found")
+            for r in results
+        )
+        if has_destructive:
+            lines = ["Confirmed actions completed:", ""]
+            for r in results:
+                if r.get("deleted_bill_id"):
+                    amt_d = _format_currency_amount(r.get("amount"), r.get("currency"))
+                    due_d = _format_pretty_date(r.get("due_date"))
+                    lines.append(
+                        f"- Bill deleted: {str(r.get('category') or 'bill').capitalize()} "
+                        f"({amt_d}, due {due_d}) [Bill ID: {r['deleted_bill_id']}]"
+                    )
+                elif r.get("reminder_status") == "CANCELLED" and r.get("reminder_id"):
+                    lines.append(
+                        f"- Reminder cancelled: {r.get('provider')} "
+                        f"(due {_format_pretty_date(r.get('due_date'))}) [Reminder ID: {r['reminder_id']}]"
+                    )
+                elif r.get("deleted_task_id"):
+                    lines.append(
+                        f'- Task removed: "{r.get("title") or "Task"}" '
+                        f"[Task ID: {r['deleted_task_id']}]"
+                    )
+                elif r.get("skipped_not_found"):
+                    lines.append(f"- Note: {r.get('message')}")
+            return "\n".join(lines)
+
+        bill_item = next((r for r in results if r.get("bill_id") and not r.get("reminder_id")), None)
         rem_item = next((r for r in results if r.get("reminder_id")), None)
+        task_item = next((r for r in results if r.get("task_record_id") or r.get("user_task_id")), None)
+
+        if task_item and not bill_item and not rem_item:
+            task_title = task_item.get("title") or "Untitled task"
+            due_display = _format_pretty_date(task_item.get("due_date"))
+            task_id_val = task_item.get("task_record_id") or task_item.get("user_task_id")
+            return (
+                "Task saved successfully.\n"
+                f"Task: {task_title}\n"
+                f"Due date: {due_display}\n"
+                f"Status: {task_item.get('task_status', 'PENDING')}\n"
+                f"Task ID: {task_id_val}"
+            )
 
         if bill_item and rem_item:
             amt_display = _format_currency_amount(
@@ -264,6 +363,15 @@ def _format_web_execution_summary(result: dict[str, Any]) -> str:
                 due_pretty = date.fromisoformat(str(due)).strftime("%B %d")
             except ValueError:
                 due_pretty = str(due)
+            if rem_item.get("reminder_type") == "TASK" and not rem_item.get("bill_id"):
+                task_title = rem_item.get("title") or rem_item.get("provider") or "your task"
+                return "\n".join([
+                    "Great! Your reminder has been created successfully.",
+                    f"Task: {task_title}",
+                    f"Scheduled date: {_format_pretty_date(rem_item.get('reminder_date') or due)}",
+                    f"Reminder ID: {rem_item['reminder_id']}",
+                    "Notification delivery: Not sent yet / queued.",
+                ])
             lines = [
                 "Great! Your reminder has been created successfully.",
                 f"I'll remind you {days} day(s) before {due_pretty} to pay your bill.",
@@ -302,7 +410,7 @@ def _handle_read_only_query(user_id: str, user_text: str) -> str | None:
                 SELECT provider, due_date, scheduled_at, status
                 FROM reminders
                 WHERE user_id = ?
-                  AND status != 'COMPLETED'
+                  AND status NOT IN ('COMPLETED', 'CANCELLED')
                 ORDER BY scheduled_at ASC
                 LIMIT 10
                 """,
@@ -319,6 +427,13 @@ def _handle_read_only_query(user_id: str, user_text: str) -> str | None:
             )
         lines.append("\nNote: Notification delivery runs in simulated/dry-run mode.")
         return "\n".join(lines)
+
+    if any(
+        p in lower
+        for p in ("show my tasks", "list my tasks", "my tasks", "show saved tasks", "view my tasks", "what are my tasks")
+    ):
+        task_res = list_user_tasks(user_id=user_id)
+        return format_task_list_response(task_res)
 
     if any(
         p in lower
@@ -1038,11 +1153,19 @@ async def process_authenticated_web_message(
         )
         status_label = "NO_ACTIVE_CLARIFICATION"
     else:
-        reply_text = (
-            analysis.get("clarification_question")
-            or "I couldn't determine what you want me to do. "
-            "Try asking me to save a bill, schedule a reminder, or create a task."
-        )
+        ambig = analyze_ambiguous_bill_statement(user_text) if decision == "UNKNOWN" else None
+        if ambig is not None and not ambig.get("is_help_request"):
+            reply_text = build_ambiguous_bill_lookup_reply(
+                user_id=auth_uid,
+                category=ambig.get("category"),
+                is_upcoming_uncertainty=bool(ambig.get("is_upcoming_uncertainty", True)),
+            )
+        else:
+            reply_text = (
+                analysis.get("clarification_question")
+                or "I couldn't determine what you want me to do. "
+                "Try asking me to save a bill, schedule a reminder, or create a task."
+            )
         status_label = "NEEDS_CLARIFICATION"
 
     assistant_msg, _ = add_dedup_message(
@@ -1252,6 +1375,58 @@ def complete_reminder_endpoint(
         conn.commit()
 
     return {"status": "COMPLETED", "reminder": dict(updated)}
+
+
+@router.get("/tasks")
+def list_my_tasks_endpoint(
+    status: str | None = Query(default=None),
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+    current_user: dict = Depends(get_current_user),
+):
+    """List saved personal tasks strictly belonging to the authenticated user."""
+    auth_uid = current_user["user_id"]
+    initialize_tasks_table()
+    try:
+        return list_user_tasks(
+            user_id=auth_uid,
+            status=status,
+            limit=limit,
+            offset=offset,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/tasks/{task_id}")
+def get_my_task_endpoint(
+    task_id: str,
+    current_user: dict = Depends(get_current_user),
+):
+    """Fetch a single saved task belonging to the authenticated user."""
+    auth_uid = current_user["user_id"]
+    row = get_task_by_id(task_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="Task not found.")
+    if row["user_id"] != auth_uid:
+        raise HTTPException(status_code=403, detail="Task does not belong to this user.")
+    return {"task": row}
+
+
+@router.post("/tasks/{task_id}/complete")
+def complete_my_task_endpoint(
+    task_id: str,
+    current_user: dict = Depends(get_current_user),
+):
+    """Mark an owned saved task as COMPLETED."""
+    auth_uid = current_user["user_id"]
+    row = get_task_by_id(task_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="Task not found.")
+    if row["user_id"] != auth_uid:
+        raise HTTPException(status_code=403, detail="Task does not belong to this user.")
+    updated = complete_user_task(auth_uid, task_id)
+    return {"status": "COMPLETED", "task": updated}
 
 
 @router.post("/notifications/process-due")

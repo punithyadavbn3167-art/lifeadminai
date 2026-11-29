@@ -2,6 +2,21 @@
 from typing import Any
 
 from agents.bill_agent import handle_bill_task
+from agents.bill_store import (
+    find_bills_for_deletion,
+    get_connection as get_db_connection,
+    soft_delete_bill,
+)
+from agents.reminder_scheduler import (
+    cancel_reminder_record,
+    find_matching_reminders_for_cancel,
+    handle_reminder_task,
+)
+from agents.task_agent import handle_task_agent_task
+from agents.task_store import (
+    delete_user_task_record,
+    find_matching_tasks_for_deletion,
+)
 
 from agents.task_execution_store import (
     claim_task_execution,
@@ -18,6 +33,24 @@ BILL_INTENTS = {
     "bill_status",
     "bill_reminder",
     "bill_payment",
+    "delete_bill",
+}
+
+REMINDER_INTENTS = {
+    "cancel_reminder",
+}
+
+TASK_INTENTS = {
+    "create_task",
+    "add_task",
+    "create_reminder",
+    "delete_task",
+}
+
+DESTRUCTIVE_INTENTS = {
+    "delete_bill",
+    "cancel_reminder",
+    "delete_task",
 }
 
 
@@ -31,7 +64,10 @@ def is_task_successfully_completed(
     A manual bill entry is complete only when a bill_id is returned
     after SQLite persistence.
 
-    A bill reminder is complete when it has been
+    A task entry is complete only when a task_record_id is returned
+    after SQLite persistence.
+
+    A bill reminder or task reminder is complete when it has been
     successfully saved to the local reminder queue.
     Notification delivery remains a separate process.
     """
@@ -41,11 +77,16 @@ def is_task_successfully_completed(
     if task.get("intent") == "manual_bill_entry":
         return status == "COMPLETED" and bool(result.get("bill_id"))
 
+    if task.get("intent") in {"create_task", "add_task"}:
+        return status == "COMPLETED" and bool(
+            result.get("task_record_id") or result.get("user_task_id")
+        )
+
     if status == "COMPLETED":
         return True
 
     if (
-        task.get("intent") == "bill_reminder"
+        task.get("intent") in {"bill_reminder", "create_reminder"}
         and status == "QUEUED"
         and result.get("reminder_id")
     ):
@@ -63,14 +104,266 @@ def _update_completed_context(
 
     context[task_id] = result
 
+    if result.get("deleted_bill_id"):
+        context["last_deleted_bill_id"] = result["deleted_bill_id"]
+
     if result.get("due_date"):
         context["due_date"] = result["due_date"]
+        if result.get("deleted_bill_id"):
+            context["last_deleted_bill_due_date"] = result["due_date"]
 
     if result.get("bill_id"):
         context["bill_id"] = result["bill_id"]
 
     if result.get("provider"):
         context["provider"] = result["provider"]
+
+
+def _execute_destructive_workflow_atomically(
+    *,
+    plan: dict[str, Any],
+    task_lookup: dict[str, dict[str, Any]],
+    execution_groups: list[list[str]],
+    context: dict[str, Any],
+    workflow_id: str | None,
+) -> dict[str, Any]:
+    """
+    Execute multi-agent delete/cancel/remove steps inside a single SQLite
+    transaction so partial execution never leaves related records inconsistent.
+    """
+    user_id = str(context.get("user_id") or "").strip()
+    if not user_id:
+        raise ValueError("Authenticated user identity is required.")
+
+    journal_enabled = workflow_id is not None
+    ordered_tasks = [task_lookup[tid] for group in execution_groups for tid in group]
+
+    results_by_tid: dict[str, dict[str, Any]] = {}
+    claims_to_complete: list[str] = []
+
+    if journal_enabled:
+        for t in ordered_tasks:
+            tid = t["task_id"]
+            claim = claim_task_execution(
+                workflow_id=workflow_id,
+                task_id=tid,
+                input_data=_journal_task_input(t),
+                allow_failed_retry=False,
+            )
+            if not claim["claimed"]:
+                block_res = _get_journal_block_result(tid, claim)
+                if claim.get("reason") == "ALREADY_COMPLETED":
+                    t["status"] = "COMPLETED"
+                    results_by_tid[tid] = block_res
+                    _update_completed_context(tid, block_res, context)
+                else:
+                    status = block_res.get("status", "FAILED")
+                    t["status"] = status
+                    return {
+                        "status": status,
+                        "summary": plan.get("summary", ""),
+                        "completed_tasks": [k for k in results_by_tid],
+                        "results": [block_res],
+                    }
+            else:
+                claims_to_complete.append(tid)
+
+    pending_tasks = [t for t in ordered_tasks if t["task_id"] not in results_by_tid]
+    if pending_tasks:
+        conn = get_db_connection()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            for t in pending_tasks:
+                tid = t["task_id"]
+                intent = t["intent"]
+                entities = dict(t.get("entities") or t.get("details") or {})
+
+                if intent == "delete_bill":
+                    bid = entities.get("bill_id")
+                    if not bid:
+                        matches = find_bills_for_deletion(
+                            user_id=user_id,
+                            category=entities.get("category") or entities.get("bill_type"),
+                            provider=entities.get("provider"),
+                            due_date=entities.get("due_date"),
+                            amount=entities.get("amount"),
+                            is_old=bool(entities.get("is_old")),
+                        )
+                        if len(matches) != 1:
+                            raise ValueError(
+                                "Bill selection is missing or ambiguous; cannot delete safely."
+                            )
+                        bid = matches[0]["bill_id"]
+                    deleted = soft_delete_bill(user_id=user_id, bill_id=bid, conn=conn)
+                    res = {
+                        "status": "COMPLETED",
+                        "task_id": tid,
+                        "bill_id": deleted["bill_id"],
+                        "deleted_bill_id": deleted["bill_id"],
+                        "category": deleted.get("category"),
+                        "provider": deleted.get("provider"),
+                        "amount": deleted.get("amount"),
+                        "currency": deleted.get("currency"),
+                        "due_date": deleted.get("due_date"),
+                        "bill_status": deleted.get("status", "DELETED"),
+                        "already_deleted": deleted.get("already_deleted", False),
+                        "message": f"Deleted bill {deleted['bill_id']} ({deleted.get('category')}, due {deleted.get('due_date')}).",
+                    }
+                    results_by_tid[tid] = res
+                    _update_completed_context(tid, res, context)
+
+                elif intent == "cancel_reminder":
+                    if entities.get("record_found") is False:
+                        results_by_tid[tid] = {
+                            "status": "COMPLETED",
+                            "task_id": tid,
+                            "skipped_not_found": True,
+                            "reminder_id": None,
+                            "message": entities.get("not_found_reason") or "No matching active reminder was found; nothing to cancel.",
+                        }
+                        continue
+
+                    rid = entities.get("reminder_id")
+                    if not rid:
+                        linked_bid = entities.get("bill_id") or context.get("last_deleted_bill_id")
+                        matches = find_matching_reminders_for_cancel(
+                            user_id=user_id,
+                            bill_id=linked_bid,
+                            bill_due_date=entities.get("due_date") or context.get("last_deleted_bill_due_date"),
+                            category=entities.get("category") or entities.get("bill_type"),
+                            provider=entities.get("provider"),
+                            title_query=entities.get("title_query") or entities.get("title"),
+                        )
+                        if not matches:
+                            results_by_tid[tid] = {
+                                "status": "COMPLETED",
+                                "task_id": tid,
+                                "skipped_not_found": True,
+                                "reminder_id": None,
+                                "message": "No linked active reminder was found; nothing to cancel.",
+                            }
+                            continue
+                        if len(matches) > 1 and not linked_bid:
+                            raise ValueError("Reminder selection is ambiguous.")
+                        rid = matches[0]["reminder_id"]
+
+                    cancelled = cancel_reminder_record(user_id=user_id, reminder_id=rid, conn=conn)
+                    results_by_tid[tid] = {
+                        "status": "COMPLETED",
+                        "task_id": tid,
+                        "reminder_id": cancelled["reminder_id"],
+                        "bill_id": cancelled.get("bill_id"),
+                        "provider": cancelled.get("provider"),
+                        "due_date": cancelled.get("due_date"),
+                        "reminder_status": cancelled.get("status", "CANCELLED"),
+                        "already_cancelled": cancelled.get("already_cancelled", False),
+                        "message": f"Cancelled reminder {cancelled['reminder_id']} ({cancelled.get('provider')}).",
+                    }
+
+                elif intent == "delete_task":
+                    if entities.get("record_found") is False:
+                        results_by_tid[tid] = {
+                            "status": "COMPLETED",
+                            "task_id": tid,
+                            "skipped_not_found": True,
+                            "deleted_task_id": None,
+                            "message": entities.get("not_found_reason") or "No related payment task was found; nothing to remove.",
+                        }
+                        continue
+
+                    target_tid = entities.get("target_task_id") or entities.get("user_task_id")
+                    if not target_tid:
+                        linked_bill = None
+                        if entities.get("bill_id") or context.get("last_deleted_bill_id"):
+                            linked_bill = {
+                                "bill_id": entities.get("bill_id") or context.get("last_deleted_bill_id"),
+                                "category": entities.get("category") or entities.get("bill_type"),
+                                "provider": entities.get("provider"),
+                                "due_date": entities.get("due_date") or context.get("last_deleted_bill_due_date"),
+                            }
+                        matches = find_matching_tasks_for_deletion(
+                            user_id=user_id,
+                            bill=linked_bill,
+                            category=entities.get("category") or entities.get("bill_type"),
+                            provider=entities.get("provider"),
+                            title_query=entities.get("title_query") or entities.get("title"),
+                        )
+                        if not matches:
+                            results_by_tid[tid] = {
+                                "status": "COMPLETED",
+                                "task_id": tid,
+                                "skipped_not_found": True,
+                                "deleted_task_id": None,
+                                "message": "No related payment task was found; nothing to remove.",
+                            }
+                            continue
+                        if len(matches) > 1 and linked_bill is None:
+                            raise ValueError("Task selection is ambiguous.")
+                        target_tid = matches[0]["task_id"]
+
+                    deleted = delete_user_task_record(user_id=user_id, task_id=target_tid, conn=conn)
+                    results_by_tid[tid] = {
+                        "status": "COMPLETED",
+                        "task_id": tid,
+                        "task_record_id": deleted["task_id"],
+                        "deleted_task_id": deleted["task_id"],
+                        "title": deleted.get("title"),
+                        "due_date": deleted.get("due_date"),
+                        "task_status": deleted.get("status", "DELETED"),
+                        "already_deleted": deleted.get("already_deleted", False),
+                        "message": f'Removed task "{deleted.get("title")}" ({deleted["task_id"]}).',
+                    }
+
+            conn.commit()
+        except Exception as exc:
+            conn.rollback()
+            err_msg = str(exc)
+            failed_results = []
+            for t in pending_tasks:
+                tid = t["task_id"]
+                t["status"] = "FAILED"
+                if journal_enabled and tid in claims_to_complete:
+                    fail_task_execution(
+                        workflow_id=workflow_id,
+                        task_id=tid,
+                        error=err_msg,
+                    )
+                failed_results.append({
+                    "status": "FAILED",
+                    "task_id": tid,
+                    "rolled_back": True,
+                    "message": f"Atomic transaction rolled back: {err_msg}",
+                })
+            return {
+                "status": "FAILED",
+                "summary": plan.get("summary", ""),
+                "completed_tasks": [],
+                "results": failed_results,
+            }
+        finally:
+            conn.close()
+
+    completed_tasks = []
+    final_results = []
+    for t in ordered_tasks:
+        tid = t["task_id"]
+        res = results_by_tid[tid]
+        t["status"] = "COMPLETED"
+        completed_tasks.append(tid)
+        if journal_enabled and tid in claims_to_complete:
+            complete_task_execution(
+                workflow_id=workflow_id,
+                task_id=tid,
+                result=res,
+            )
+        final_results.append(res)
+
+    return {
+        "status": "COMPLETED",
+        "summary": plan.get("summary", ""),
+        "completed_tasks": completed_tasks,
+        "results": final_results,
+    }
 
 
 def _journal_task_input(
@@ -297,6 +590,22 @@ def run_execution_plan(
             for task in tasks
         ]
 
+    # When multiple destructive actions run together cleanly, execute them inside
+    # one SQLite transaction so partial failure leaves zero inconsistent changes.
+    if (
+        len(tasks) > 1
+        and all(t.get("intent") in DESTRUCTIVE_INTENTS for t in tasks)
+        and not retry_task_ids
+        and not preclaimed_retry_task_ids
+    ):
+        return _execute_destructive_workflow_atomically(
+            plan=plan,
+            task_lookup=task_lookup,
+            execution_groups=execution_groups,
+            context=context,
+            workflow_id=workflow_id,
+        )
+
     results = []
     completed_tasks = []
     task_statuses = {}
@@ -416,6 +725,20 @@ def run_execution_plan(
                 if task["intent"] in BILL_INTENTS:
 
                     result = handle_bill_task(
+                        task=task,
+                        context=context,
+                    )
+
+                elif task["intent"] in REMINDER_INTENTS:
+
+                    result = handle_reminder_task(
+                        task=task,
+                        context=context,
+                    )
+
+                elif task["intent"] in TASK_INTENTS:
+
+                    result = handle_task_agent_task(
                         task=task,
                         context=context,
                     )

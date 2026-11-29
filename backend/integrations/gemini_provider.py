@@ -42,6 +42,11 @@ SUPPORTED_INTENTS = {
     "bill_status",
     "bill_reminder",
     "bill_payment",
+    "delete_bill",
+    "cancel_reminder",
+    "create_task",
+    "create_reminder",
+    "delete_task",
     "travel_planning",
     "travel_booking",
     "calendar_management",
@@ -53,12 +58,41 @@ SUPPORTED_INTENTS = {
 
 PROTECTED_INTENTS = {"bill_payment", "travel_booking"}
 
+_INTENT_ALIASES = {
+    "create_task": "create_task",
+    "add_task": "create_task",
+    "task_creation": "create_task",
+    "create_reminder": "create_reminder",
+    "add_reminder": "create_reminder",
+    "delete_bill": "delete_bill",
+    "remove_bill": "delete_bill",
+    "cancel_reminder": "cancel_reminder",
+    "delete_reminder": "cancel_reminder",
+    "remove_reminder": "cancel_reminder",
+    "delete_task": "delete_task",
+    "remove_task": "delete_task",
+    "cancel_task": "delete_task",
+}
+
 
 class IntentTaskDetailsSchema(BaseModel):
     """Structured task parameters extracted from user natural language."""
 
     model_config = ConfigDict(extra="allow")
 
+    bill_id: str | None = None
+    reminder_id: str | None = None
+    target_task_id: str | None = None
+    is_old: bool = False
+    linked_to_bill: bool = False
+    title_query: str | None = None
+    title: str | None = None
+    task_title: str | None = None
+    due_date: str | None = None
+    scheduled_date: str | None = None
+    date_range_start: str | None = None
+    date_range_end: str | None = None
+    relative_date_label: str | None = None
     bill_amount: float | None = None
     amount: float | None = None
     currency: str | None = None
@@ -66,7 +100,6 @@ class IntentTaskDetailsSchema(BaseModel):
     category: str | None = None
     bill_type: str | None = None
     provider: str | None = None
-    due_date: str | None = None
     reminder_date: str | None = None
     remind_before_days: int | None = None
     reminder_interval: int | None = None
@@ -97,7 +130,14 @@ class IntentTaskDetailsSchema(BaseModel):
             raise ValueError("Bill amount must be greater than zero.")
         return round(num, 2)
 
-    @field_validator("due_date", "reminder_date", mode="before")
+    @field_validator(
+        "due_date",
+        "scheduled_date",
+        "reminder_date",
+        "date_range_start",
+        "date_range_end",
+        mode="before",
+    )
     @classmethod
     def _validate_iso_date(cls, value: Any) -> str | None:
         if value is None or value == "":
@@ -131,6 +171,11 @@ class IntentTaskSchema(BaseModel):
         "bill_status",
         "bill_reminder",
         "bill_payment",
+        "delete_bill",
+        "cancel_reminder",
+        "create_task",
+        "create_reminder",
+        "delete_task",
         "travel_planning",
         "travel_booking",
         "calendar_management",
@@ -142,6 +187,12 @@ class IntentTaskSchema(BaseModel):
     depends_on: list[int | str] = Field(default_factory=list)
     requires_approval: bool = False
     details: IntentTaskDetailsSchema = Field(default_factory=IntentTaskDetailsSchema)
+
+    @field_validator("intent", mode="before")
+    @classmethod
+    def _normalize_intent_name(cls, value: Any) -> str:
+        raw = str(value or "unknown").strip().lower()
+        return _INTENT_ALIASES.get(raw, raw)
 
 
 class GeminiIntentResponse(BaseModel):
@@ -226,7 +277,12 @@ SUPPORTED TASK INTENTS:
 - bill_status: user asks to check, find, or fetch an external bill from a named utility provider without giving an amount (e.g. "Check my BESCOM bill").
 - bill_reminder: user wants to schedule a bill payment reminder.
 - bill_payment: user wants to pay a bill (NEVER execute directly; always set requires_approval=true).
-- calendar_management: user asks to view, schedule, reschedule, organize, or cancel appointments/events/general reminders.
+- create_task: user wants to add, create, or track a personal to-do task (e.g. "Add a task to renew my driving licence next week.", "I need to clean my room this weekend.", "Create a task to pay my electricity bill on December 20.", "I have to renew my insurance next month."). Extract clean imperative `title` without date words. Set `requires_approval=true`.
+- create_reminder: user wants a general non-bill reminder (e.g. "Remind me to submit my application tomorrow."). Extract `title` and `due_date`/`reminder_date`. Set `requires_approval=true`.
+- delete_bill: user wants to delete/remove an existing saved bill (e.g. "Delete my old electricity bill"). Set `is_old=true` if "old"/"previous" is mentioned, plus `category`/`provider`, and `requires_approval=true`.
+- cancel_reminder: user wants to cancel/remove an existing reminder (e.g. "cancel its reminder", "cancel my electricity bill reminder"). Set `linked_to_bill=true` if linked to a bill being deleted in the same message, and `requires_approval=true`.
+- delete_task: user wants to delete/remove a saved personal task (e.g. "remove the related payment task", "delete my driving licence task"). Set `linked_to_bill=true` if linked to a bill, `title_query`, and `requires_approval=true`.
+- calendar_management: user asks to view or organize appointments/events (e.g. "Help me organize my appointments").
 - document_management: user asks to organize or inspect documents/files.
 - grocery_management: user asks about groceries/shopping lists.
 - travel_planning: user asks to plan a trip.
@@ -247,6 +303,9 @@ SUPPORTED DECISIONS:
 
 CRITICAL RULES:
 1. Explicit Commands & Intentions vs. Ambiguous/Casual Statements vs. Questions:
+   - Explicit task creation ("Add a task to renew my driving licence next week.", "I need to clean my room this weekend.", "Create a task to pay my electricity bill on December 20.", "I have to renew my insurance next month."): emit `create_task` with clean `details.title` (e.g. "Renew my driving licence", "Clean my room", "Pay my electricity bill", "Renew my insurance"). Never route "Create a task to ..." to `bill_status`.
+   - General non-bill reminders ("Remind me to submit my application tomorrow."): emit `create_reminder` (or `bill_reminder` ONLY when referring to a utility bill due date).
+   - Relative date ranges ("next week", "this weekend", "next month"): compute exact `date_range_start` and `date_range_end` in `YYYY-MM-DD`, set `relative_date_label`, leave `due_date: null`, set `needs_clarification: true`, and ask which specific day within that range the user wants! NEVER invent a single date inside a vague range like "next week". Only resolve exact single-day dates like "tomorrow" or "December 20" into `due_date`.
    - Explicit bill creation/intentions ("Add my electricity bill", "I want to add a new water bill", "Save my ₹2,500 electricity bill due December 20"): emit `manual_bill_entry` (with `source: "MANUAL"`), NEVER `bill_status`. Only set `needs_clarification=true` asking for missing due_date/amount AFTER confirming bill creation intent.
    - Uncertain, hedged, or casual statements ("I think my electricity bill is coming soon.", "My water bill is usually high.", "I may need to pay my internet bill next week.", "Can you help me with my bills?"): do NOT assume bill creation, payment, or external lookup! Emit `decision: "UNKNOWN"`, `tasks: []`, `needs_clarification: true`, and ask a helpful `clarification_question` asking what the user wants to do (e.g. add a new bill, check saved bills, or set a reminder). NEVER ask for a provider or due date until the intended action is clear.
    - Local saved-bill questions ("Which of my bills is due first?", "Show my upcoming bills", "Which bills are overdue?", "What is my total unpaid bill amount?", "What is the due date of my electricity bill?", "When is my electricity bill due?"): emit `bill_query` with `details.query_type` (`"next_due"`, `"upcoming"`, `"overdue"`, `"due_today"`, `"total_pending"`, `"due_date"`) and optional `details.category`. NEVER emit `bill_status` and NEVER set `provider` to the user's question.
@@ -389,12 +448,26 @@ def normalize_intent_payload(validated: GeminiIntentResponse) -> dict[str, Any]:
             details["query_type"] = str(qtype).strip().lower()
             details["bill_query_type"] = details["query_type"]
             details.pop("provider", None)
+        elif task.intent in {"create_task", "create_reminder"}:
+            title = details.get("title") or details.get("task_title") or details.get("description")
+            if isinstance(title, str) and title.strip():
+                clean_title = " ".join(title.strip().split())
+                details["title"] = clean_title
+                details["task_title"] = clean_title
+            if not details.get("due_date") and details.get("scheduled_date"):
+                details["due_date"] = details["scheduled_date"]
+            if task.intent == "create_reminder" and details.get("due_date") and not details.get("reminder_date"):
+                details["reminder_date"] = details["due_date"]
 
         for item in details.get("missing_information") or []:
             if item not in aggregated_missing:
                 aggregated_missing.append(item)
 
-        requires_approval = bool(task.requires_approval) or (task.intent in PROTECTED_INTENTS)
+        requires_approval = (
+            bool(task.requires_approval)
+            or (task.intent in PROTECTED_INTENTS)
+            or (task.intent in {"create_task", "create_reminder", "delete_bill", "cancel_reminder", "delete_task"})
+        )
 
         tasks_out.append(
             {

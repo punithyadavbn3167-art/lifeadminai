@@ -20,7 +20,7 @@ from components.utils import (
 
 def _classify_reminder(reminder: dict[str, Any], now: datetime) -> str:
     status = (reminder.get("status") or "").upper()
-    if status == "COMPLETED":
+    if status in {"COMPLETED", "CANCELLED"}:
         return "COMPLETED"
 
     scheduled_dt = parse_iso_datetime(reminder.get("scheduled_at"))
@@ -46,12 +46,17 @@ def _render_reminder_card(
     attempts = rem.get("delivery_attempts", 0)
     last_error = rem.get("last_error")
 
+    title_text = (
+        f"🔔 {escape_html(provider)}"
+        if not rem.get("bill_id") and remind_days == 0
+        else f"🔔 {escape_html(provider)} Bill Reminder"
+    )
     st.markdown(
         render_html(f"""
         <div class="la-wf-card">
           <div class="la-wf-header">
             <div>
-              <div class="la-wf-title">🔔 {escape_html(provider)} Bill Reminder</div>
+              <div class="la-wf-title">{title_text}</div>
               <div class="la-wf-sub">
                 Due: <strong>{escape_html(due_date)}</strong> • Scheduled: <strong>{escape_html(scheduled_at)}</strong>
                 • Lead time: {escape_html(remind_days)} day(s) • Attempts: {escape_html(attempts)}

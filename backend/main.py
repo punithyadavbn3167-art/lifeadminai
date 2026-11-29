@@ -15,6 +15,7 @@ from agents.notification_routes import router as notification_router
 from web_chat.routes import router as web_router
 
 from agents.reminder_worker import process_and_deliver_due_reminders
+from agents.task_store import initialize_tasks_table
 
 
 logging.basicConfig(level=logging.INFO)
@@ -91,6 +92,8 @@ async def lifespan(app: FastAPI):
     Start and stop the reminder background worker
     with the FastAPI application.
     """
+
+    initialize_tasks_table()
 
     worker_task = asyncio.create_task(
         reminder_worker_loop()

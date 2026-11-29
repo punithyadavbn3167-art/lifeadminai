@@ -418,3 +418,235 @@ def get_pending_reminders() -> list[dict[str, Any]]:
         """).fetchall()
 
     return [dict(row) for row in rows]
+
+
+def find_matching_reminders_for_cancel(
+    user_id: str,
+    *,
+    reminder_id: str | None = None,
+    bill_id: str | None = None,
+    bill_due_date: str | None = None,
+    category: str | None = None,
+    provider: str | None = None,
+    title_query: str | None = None,
+    limit: int = 100,
+) -> list[dict[str, Any]]:
+    """Find active (non-completed, non-cancelled) reminders strictly owned by user_id."""
+    clean_user = str(user_id or "").strip()
+    if not clean_user:
+        raise ValueError("User ID is required.")
+
+    initialize_reminder_table()
+    with get_connection() as conn:
+        rows = conn.execute(
+            """
+            SELECT * FROM reminders
+            WHERE user_id = ?
+              AND UPPER(COALESCE(status, 'QUEUED')) NOT IN ('COMPLETED', 'CANCELLED')
+            ORDER BY scheduled_at ASC, created_at ASC
+            LIMIT ?
+            """,
+            (clean_user, limit),
+        ).fetchall()
+
+    candidates = [dict(row) for row in rows]
+    if not candidates:
+        return []
+
+    if reminder_id:
+        clean_rid = str(reminder_id).strip()
+        return [r for r in candidates if r.get("reminder_id") == clean_rid]
+
+    if bill_id:
+        clean_bid = str(bill_id).strip()
+        fk_matches = [r for r in candidates if r.get("bill_id") == clean_bid]
+        if fk_matches:
+            return fk_matches
+
+        # Fallback only when a reminder has no bill_id FK: match due_date + category/provider.
+        cat_l = str(category or "").strip().lower()
+        prov_u = str(provider or "").strip().upper()
+        due_norm = str(bill_due_date or "")[:10]
+        unlinked_matches = []
+        for r in candidates:
+            if r.get("bill_id"):
+                continue
+            if due_norm and str(r.get("due_date") or "")[:10] != due_norm:
+                continue
+            r_prov = str(r.get("provider") or "").strip().upper()
+            cat_ok = (not cat_l or cat_l == "utility" or cat_l in r_prov.lower())
+            prov_ok = (not prov_u or prov_u in r_prov or r_prov in prov_u)
+            if cat_ok or prov_ok:
+                unlinked_matches.append(r)
+        return unlinked_matches
+
+    clean_prov = str(provider or "").strip().upper()
+    clean_cat = str(category or "").strip().lower()
+    if clean_prov and clean_cat and clean_prov == clean_cat.upper():
+        clean_prov = ""
+
+    filtered = candidates
+    if clean_prov:
+        prov_hits = [r for r in filtered if clean_prov in str(r.get("provider") or "").upper()]
+        if prov_hits:
+            filtered = prov_hits
+        else:
+            filtered = []
+    elif clean_cat and clean_cat != "utility":
+        cat_hits = [r for r in filtered if clean_cat in str(r.get("provider") or "").lower()]
+        filtered = cat_hits
+    elif title_query:
+        stop = {"my", "the", "a", "an", "this", "that", "its", "old", "related", "linked", "reminder", "reminders", "bill", "cancel", "delete", "remove"}
+        tokens = [w for w in str(title_query).lower().split() if w not in stop and len(w) >= 3]
+        if tokens:
+            q_hits = [
+                r
+                for r in filtered
+                if any(tok in str(r.get("provider") or "").lower() for tok in tokens)
+            ]
+            filtered = q_hits
+
+    return filtered
+
+
+def cancel_reminder_record(
+    user_id: str,
+    reminder_id: str,
+    *,
+    conn: sqlite3.Connection | None = None,
+) -> dict[str, Any]:
+    """Cancel an owned reminder (status='CANCELLED'), optionally inside an external transaction."""
+    clean_user = str(user_id or "").strip()
+    clean_rid = str(reminder_id or "").strip()
+    if not clean_user:
+        raise ValueError("User ID is required.")
+    if not clean_rid:
+        raise ValueError("Reminder ID is required.")
+
+    initialize_reminder_table()
+
+    def _run(db_conn: sqlite3.Connection) -> dict[str, Any]:
+        existing = db_conn.execute(
+            "SELECT * FROM reminders WHERE reminder_id = ?",
+            (clean_rid,),
+        ).fetchone()
+        if existing is None:
+            raise LookupError("Reminder not found.")
+        if existing["user_id"] != clean_user:
+            raise PermissionError("Reminder does not belong to this user.")
+        if str(existing["status"] or "").upper() == "CANCELLED":
+            res = dict(existing)
+            res["already_cancelled"] = True
+            return res
+
+        db_conn.execute(
+            """
+            UPDATE reminders
+            SET status = 'CANCELLED',
+                processing_started_at = NULL,
+                retry_at = NULL
+            WHERE reminder_id = ? AND user_id = ?
+            """,
+            (clean_rid, clean_user),
+        )
+        updated = db_conn.execute(
+            "SELECT * FROM reminders WHERE reminder_id = ?",
+            (clean_rid,),
+        ).fetchone()
+        res = dict(updated)
+        res["already_cancelled"] = False
+        return res
+
+    if conn is not None:
+        return _run(conn)
+
+    with get_connection() as own_conn:
+        own_conn.execute("BEGIN IMMEDIATE")
+        try:
+            res = _run(own_conn)
+            own_conn.commit()
+            return res
+        except Exception:
+            own_conn.rollback()
+            raise
+
+
+def handle_reminder_task(
+    task: dict[str, Any],
+    context: dict[str, Any],
+) -> dict[str, Any]:
+    """Specialist execution handler for Reminder Agent operations (cancel_reminder)."""
+    if not isinstance(task, dict):
+        raise ValueError("Task payload must be a dictionary.")
+
+    workflow_task_id = task.get("task_id")
+    intent = str(task.get("intent") or "").strip().lower()
+    entities = dict(task.get("entities") or task.get("details") or {})
+    user_id = str(context.get("user_id") or "").strip()
+
+    if not user_id:
+        return {
+            "status": "NEEDS_USER_INPUT",
+            "task_id": workflow_task_id,
+            "message": "User identity is required to modify reminders.",
+        }
+
+    if intent != "cancel_reminder":
+        return {
+            "status": "UNSUPPORTED",
+            "task_id": workflow_task_id,
+            "message": f"Unsupported reminder-agent intent: {intent}",
+        }
+
+    if entities.get("record_found") is False:
+        return {
+            "status": "COMPLETED",
+            "task_id": workflow_task_id,
+            "skipped_not_found": True,
+            "reminder_id": None,
+            "message": entities.get("not_found_reason") or "No matching active reminder was found; nothing to cancel.",
+        }
+
+    target_rid = entities.get("reminder_id")
+    if not target_rid:
+        linked_bill_id = entities.get("bill_id") or context.get("last_deleted_bill_id")
+        matches = find_matching_reminders_for_cancel(
+            user_id=user_id,
+            bill_id=linked_bill_id,
+            bill_due_date=entities.get("due_date") or context.get("last_deleted_bill_due_date"),
+            category=entities.get("category") or entities.get("bill_type"),
+            provider=entities.get("provider"),
+            title_query=entities.get("title_query") or entities.get("title"),
+        )
+        if not matches:
+            return {
+                "status": "COMPLETED",
+                "task_id": workflow_task_id,
+                "skipped_not_found": True,
+                "reminder_id": None,
+                "message": "No matching active reminder was found; nothing to cancel.",
+            }
+        if len(matches) > 1 and not linked_bill_id:
+            return {
+                "status": "NEEDS_USER_INPUT",
+                "task_id": workflow_task_id,
+                "message": "Multiple matching reminders exist. Please specify which reminder to cancel.",
+                "question": "Multiple active reminders match. Which reminder would you like to cancel?",
+            }
+        target_rid = matches[0]["reminder_id"]
+
+    cancelled = cancel_reminder_record(user_id=user_id, reminder_id=target_rid)
+    return {
+        "status": "COMPLETED",
+        "task_id": workflow_task_id,
+        "reminder_id": cancelled["reminder_id"],
+        "bill_id": cancelled.get("bill_id"),
+        "provider": cancelled.get("provider"),
+        "due_date": cancelled.get("due_date"),
+        "reminder_status": cancelled.get("status", "CANCELLED"),
+        "already_cancelled": cancelled.get("already_cancelled", False),
+        "message": (
+            f"Reminder cancelled for {cancelled.get('provider')} "
+            f"(Reminder ID: {cancelled['reminder_id']})."
+        ),
+    }

@@ -5,7 +5,13 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from agents.bill_provider import get_bill_provider
-from agents.bill_store import find_matching_user_bills, query_user_bills, save_manual_bill
+from agents.bill_store import (
+    find_bills_for_deletion,
+    find_matching_user_bills,
+    query_user_bills,
+    save_manual_bill,
+    soft_delete_bill,
+)
 from agents.reminder_scheduler import schedule_bill_reminder
 
 TIMEZONE = ZoneInfo("Asia/Kolkata")
@@ -179,6 +185,127 @@ def format_bill_query_response(
     return "\n".join(lines)
 
 
+def _describe_bill_payment_status(bill: dict[str, Any], ref_date: str | None) -> str:
+    raw_status = str(bill.get("status") or "SAVED").strip().upper()
+    due_str = str(bill.get("due_date") or "")[:10]
+    if ref_date and due_str:
+        if due_str < ref_date:
+            return f"unpaid / {raw_status} (overdue)"
+        if due_str == ref_date:
+            return f"unpaid / {raw_status} (due today)"
+    return f"unpaid / {raw_status}"
+
+
+def build_ambiguous_bill_lookup_reply(
+    user_id: str,
+    category: str | None,
+    *,
+    is_upcoming_uncertainty: bool = True,
+) -> str:
+    """
+    Perform a strictly read-only SQLite lookup for ambiguous bill remarks and format
+    an accurate, user-isolated response without creating bills, reminders, or workflows.
+    """
+    cat_arg = (
+        category.strip().lower()
+        if isinstance(category, str) and category.strip() and category.strip().lower() != "utility"
+        else None
+    )
+    query_res = query_user_bills(
+        user_id=user_id,
+        query_type="due_date",
+        category=cat_arg,
+        include_paid=False,
+    )
+
+    cat_label = cat_arg.replace("_", " ") if cat_arg else ""
+    bill_noun = f"{cat_label} bill" if cat_label else "bill"
+    open_bills = query_res.get("bills") or []
+    ref_date = query_res.get("reference_date")
+
+    if len(open_bills) == 1:
+        bill = open_bills[0]
+        due_str = str(bill.get("due_date") or "")[:10]
+        try:
+            pretty_due = date.fromisoformat(due_str).strftime("%B %d, %Y")
+        except ValueError:
+            pretty_due = due_str
+
+        status_desc = _describe_bill_payment_status(bill, ref_date)
+        if bill.get("amount") is not None:
+            amt_text = _format_bill_amount(bill.get("amount"), bill.get("currency"))
+            amount_clause = f", for {amt_text}"
+        else:
+            amount_clause = " (amount not specified)"
+
+        return (
+            f"Your saved {bill_noun} is due on {pretty_due}{amount_clause} "
+            f"(Status: {status_desc}). Would you like a reminder before the due date?"
+        )
+
+    if len(open_bills) > 1:
+        upcoming = query_res.get("upcoming") or []
+        overdue = query_res.get("overdue") or []
+        ordered = upcoming + overdue
+        earliest = ordered[0]
+        earliest_due = str(earliest.get("due_date") or "")[:10]
+        try:
+            earliest_pretty = date.fromisoformat(earliest_due).strftime("%B %d, %Y")
+        except ValueError:
+            earliest_pretty = earliest_due
+
+        lines = [f"You have {len(ordered)} saved unpaid {bill_noun}s:", ""]
+        for i, bill in enumerate(ordered, start=1):
+            due_str = str(bill.get("due_date") or "")[:10]
+            try:
+                pretty_due = date.fromisoformat(due_str).strftime("%B %d, %Y")
+            except ValueError:
+                pretty_due = due_str
+            amt_text = _format_bill_amount(bill.get("amount"), bill.get("currency"))
+            status_desc = _describe_bill_payment_status(bill, ref_date)
+            lines.append(
+                f"{i}. Due {pretty_due} ({due_str}) for {amt_text} "
+                f"(Status: {status_desc}) [Bill ID: {bill['bill_id']}]"
+            )
+        lines.append("")
+        if upcoming:
+            lines.append(
+                f"Your next {bill_noun} is due on {earliest_pretty}. "
+                "Would you like a reminder before the due date?"
+            )
+        else:
+            lines.append(
+                f"The earliest overdue {bill_noun} was due on {earliest_pretty}. "
+                "Would you like a reminder or to add a newer bill?"
+            )
+        return "\n".join(lines)
+
+    # No open/unpaid bills of this category exist (either none at all or only paid/closed bills).
+    if query_res.get("has_any_bills"):
+        if is_upcoming_uncertainty:
+            return (
+                f"You don't have any saved unpaid {bill_noun} or upcoming due date at the moment "
+                f"(only paid or closed records exist). Your upcoming {bill_noun} may be arriving soon. "
+                "Would you like to add it or set a reminder to check it?"
+            )
+        return (
+            f"You don't have any saved unpaid {bill_noun} or upcoming due date at the moment "
+            "(only paid or closed records exist). Would you like to add a new bill or set a reminder to check it?"
+        )
+
+    if is_upcoming_uncertainty:
+        return (
+            f"You don't have any saved {bill_noun} or due date at the moment. "
+            f"Your upcoming {bill_noun} may be arriving soon. "
+            "Would you like to add it or set a reminder to check it?"
+        )
+
+    return (
+        f"You don't have any saved {bill_noun} or due date at the moment. "
+        "Would you like to add it or set a reminder to check it?"
+    )
+
+
 def extract_notification_time(value: Any) -> str | None:
     """Convert common time formats into HH:MM."""
 
@@ -330,6 +457,60 @@ def handle_bill_task(
             "next_bill": query_result["next_bill"],
             "totals_by_currency": query_result["totals_by_currency"],
             "message": format_bill_query_response(query_result, query_type=str(query_type)),
+        }
+
+    if intent == "delete_bill":
+        user_id = context.get("user_id")
+        if not user_id:
+            return {
+                "status": "NEEDS_USER_INPUT",
+                "task_id": task_id,
+                "message": "The user identity is missing. Cannot delete bills without an authenticated user.",
+            }
+
+        target_bill_id = entities.get("bill_id")
+        if not target_bill_id:
+            matches = find_bills_for_deletion(
+                user_id=user_id,
+                category=entities.get("category") or entities.get("bill_type"),
+                provider=entities.get("provider"),
+                due_date=entities.get("due_date"),
+                amount=entities.get("amount"),
+                is_old=bool(entities.get("is_old")),
+            )
+            if not matches:
+                return {
+                    "status": "FAILED",
+                    "task_id": task_id,
+                    "message": "No matching saved bill was found in your account.",
+                }
+            if len(matches) > 1:
+                return {
+                    "status": "NEEDS_USER_INPUT",
+                    "task_id": task_id,
+                    "message": "Multiple matching bills were found.",
+                    "question": "Multiple bills matched. Which bill would you like me to delete?",
+                }
+            target_bill_id = matches[0]["bill_id"]
+
+        deleted = soft_delete_bill(user_id=user_id, bill_id=target_bill_id)
+        amt_str = _format_bill_amount(deleted.get("amount"), deleted.get("currency"))
+        return {
+            "status": "COMPLETED",
+            "task_id": task_id,
+            "bill_id": deleted["bill_id"],
+            "deleted_bill_id": deleted["bill_id"],
+            "category": deleted.get("category"),
+            "provider": deleted.get("provider"),
+            "amount": deleted.get("amount"),
+            "currency": deleted.get("currency"),
+            "due_date": deleted.get("due_date"),
+            "bill_status": deleted.get("status", "DELETED"),
+            "already_deleted": deleted.get("already_deleted", False),
+            "message": (
+                f"Deleted {deleted.get('category', 'bill')} ({amt_str}, "
+                f"due {deleted.get('due_date')}, Bill ID: {deleted['bill_id']})."
+            ),
         }
 
     if intent == "manual_bill_entry":

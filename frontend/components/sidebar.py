@@ -108,6 +108,17 @@ def render_sidebar(
                 st.session_state["active_view"] = "Preferences"
                 st.rerun()
 
+        n5, _ = st.columns(2)
+        with n5:
+            if st.button(
+                "📋 Tasks",
+                key="nav_tasks",
+                type="primary" if active_view == "Tasks" else "secondary",
+                use_container_width=True,
+            ):
+                st.session_state["active_view"] = "Tasks"
+                st.rerun()
+
         st.markdown('<div style="height:2px"></div>', unsafe_allow_html=True)
 
         # Search + New Chat

@@ -1,3 +1,4 @@
+import calendar
 import os
 import re
 from datetime import date, datetime, timedelta
@@ -56,6 +57,11 @@ SUPPORTED TASK INTENTS:
 - bill_status
 - bill_reminder
 - bill_payment
+- delete_bill
+- cancel_reminder
+- create_task
+- create_reminder
+- delete_task
 - travel_planning
 - travel_booking
 - calendar_management
@@ -174,6 +180,7 @@ def extract_reminder_days(text):
     if not match:
         return None
 
+
     value = match.group(1)
 
     return int(value) if value.isdigit() else NUMBER_WORDS[value]
@@ -202,6 +209,7 @@ def parse_due_date(text):
     return None
 
 
+
 def _resolve_month_day(month_str: str, day_num: int, year_str: str | None) -> str | None:
     """Resolve natural month-day strings relative to the current date in TIMEZONE."""
     today = datetime.now(TIMEZONE).date()
@@ -212,6 +220,7 @@ def _resolve_month_day(month_str: str, day_num: int, year_str: str | None) -> st
         parsed = datetime.strptime(f"{month_token} {day_num} {year_num}", "%b %d %Y").date()
     except ValueError:
         return None
+
 
     if not year_str and parsed < today:
         try:
@@ -306,6 +315,7 @@ def extract_bill_provider(text: str) -> str | None:
     return None
 
 
+
 def extract_local_bill_query(text: str) -> tuple[str, str | None] | None:
     """
     Classify read-only questions about the user's locally persisted bills.
@@ -318,9 +328,11 @@ def extract_local_bill_query(text: str) -> tuple[str, str | None] | None:
     if not lower or not re.search(r"\bbills?\b", lower):
         return None
 
+
     # Exclude reminder creation, manual bill recording, and open-ended help questions.
     if any(w in lower for w in ("remind", "reminder")):
         return None
+
     if any(
         phrase in lower
         for phrase in (
@@ -340,6 +352,7 @@ def extract_local_bill_query(text: str) -> tuple[str, str | None] | None:
     ):
         return None
 
+
     is_total_question = any(
         phrase in lower
         for phrase in ("total", "how much", "sum of", "combined amount")
@@ -355,6 +368,7 @@ def extract_local_bill_query(text: str) -> tuple[str, str | None] | None:
     if amt is not None:
         return None
 
+
     # Exclude standalone direct bill payment commands ("Pay my electricity bill").
     is_question = lower.endswith("?") or any(
         lower.startswith(prefix)
@@ -362,6 +376,7 @@ def extract_local_bill_query(text: str) -> tuple[str, str | None] | None:
     )
     if "pay my" in lower and not is_question:
         return None
+
 
     if "overdue" in lower or "past due" in lower:
         return "overdue", None
@@ -425,6 +440,7 @@ def extract_local_bill_query(text: str) -> tuple[str, str | None] | None:
     return None
 
 
+
 def classify_local_bill_query(text: str) -> str | None:
     """Compatibility wrapper returning only the local bill query_type string."""
     matched = extract_local_bill_query(text)
@@ -449,14 +465,15 @@ def _has_casual_bill_observation(lower: str) -> bool:
     )
 
 
-def detect_ambiguous_bill_statement(text: str) -> str | None:
+def analyze_ambiguous_bill_statement(text: str) -> dict | None:
     """
-    Detect uncertain, casual, or open-ended bill statements that must trigger
-    action clarification rather than bill creation or external provider lookup.
+    Detect uncertain, casual, or open-ended bill statements and return structured
+    ambiguity metadata (category, is_help_request, is_upcoming_uncertainty, clarification_question).
     """
     lower = " ".join((text or "").strip().lower().split())
     if not lower or not re.search(r"\bbills?\b", lower):
         return None
+
 
     if any(
         phrase in lower
@@ -467,11 +484,16 @@ def detect_ambiguous_bill_statement(text: str) -> str | None:
             "what can you do with bills",
         )
     ):
-        return (
-            "I can help manage your bills. What would you like me to do? "
-            "For example, I can add a new bill, check your saved or overdue bills, "
-            "calculate your total unpaid amount, or set a payment reminder."
-        )
+        return {
+            "category": "utility",
+            "is_help_request": True,
+            "is_upcoming_uncertainty": False,
+            "clarification_question": (
+                "I can help manage your bills. What would you like me to do? "
+                "For example, I can add a new bill, check your saved or overdue bills, "
+                "calculate your total unpaid amount, or set a payment reminder."
+            ),
+        }
 
     has_hedge = _has_uncertainty_hedge(lower)
     has_casual = _has_casual_bill_observation(lower)
@@ -479,6 +501,7 @@ def detect_ambiguous_bill_statement(text: str) -> str | None:
     # Do not intercept clear, unhedged commands or local questions with explicit details.
     if extract_local_bill_query(text) is not None:
         return None
+
 
     has_clear_add_intent = bool(
         re.search(
@@ -512,17 +535,37 @@ def detect_ambiguous_bill_statement(text: str) -> str | None:
     ):
         cat = extract_bill_category(text)
         bill_label = f"{cat} bill" if cat != "utility" else "bill"
-        if has_hedge or any(p in lower for p in ("coming soon", "due soon", "next week", "next month")):
-            return (
+        is_upcoming_uncertainty = bool(
+            has_hedge or any(p in lower for p in ("coming soon", "due soon", "next week", "next month"))
+        )
+        if is_upcoming_uncertainty:
+            question = (
                 f"It sounds like your {bill_label} may be due soon. "
                 "Would you like me to check your saved bill and due date, add a new bill, or set a reminder?"
             )
-        return (
-            f"It sounds like you're talking about your {bill_label}, not asking for a specific action yet. "
-            "Would you like me to check your saved bill and due date, add a new bill, or set a reminder?"
-        )
+        else:
+            question = (
+                f"It sounds like you're talking about your {bill_label}, not asking for a specific action yet. "
+                "Would you like me to check your saved bill and due date, add a new bill, or set a reminder?"
+            )
+        return {
+            "category": cat,
+            "is_help_request": False,
+            "is_upcoming_uncertainty": is_upcoming_uncertainty,
+            "clarification_question": question,
+        }
 
     return None
+
+
+
+def detect_ambiguous_bill_statement(text: str) -> str | None:
+    """
+    Detect uncertain, casual, or open-ended bill statements that must trigger
+    action clarification rather than bill creation or external provider lookup.
+    """
+    analyzed = analyze_ambiguous_bill_statement(text)
+    return analyzed["clarification_question"] if analyzed else None
 
 
 def _resolve_bill_context_from_history(history: list[dict]) -> dict:
@@ -745,6 +788,852 @@ def _build_manual_bill_response(
     return result
 
 
+WEEKDAY_MAP = {
+    "monday": 0,
+    "mon": 0,
+    "tuesday": 1,
+    "tue": 1,
+    "tues": 1,
+    "wednesday": 2,
+    "wed": 2,
+    "thursday": 3,
+    "thu": 3,
+    "thur": 3,
+    "thurs": 3,
+    "friday": 4,
+    "fri": 4,
+    "saturday": 5,
+    "sat": 5,
+    "sunday": 6,
+    "sun": 6,
+}
+
+WEEKDAY_NAMES = [
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+    "Sunday",
+]
+
+
+def resolve_relative_date_expression(
+    text: str,
+    ref_date: date | None = None,
+) -> dict:
+    """
+    Resolve explicit dates and relative date expressions in Asia/Kolkata.
+
+    Exact dates ("tomorrow", "today", "December 20", "next Monday") set `due_date`
+    with `is_range=False`. Vague ranges ("next week", "this weekend", "next month")
+    NEVER invent a single due date; instead they return `date_range_start`,
+    `date_range_end`, `relative_date_label`, and `is_range=True`.
+    """
+    today = ref_date or datetime.now(TIMEZONE).date()
+    clean = text or ""
+
+    # 1. Explicit ISO or Month-Day dates take precedence.
+    explicit_dates = extract_all_dates(clean)
+    if explicit_dates:
+        first = explicit_dates[0]
+        return {
+            "due_date": first["date"],
+            "date_range_start": None,
+            "date_range_end": None,
+            "relative_date_label": None,
+            "matched_span": (first["start"], first["end"]),
+            "is_range": False,
+        }
+
+    # 2. Numeric slash/dash dates like dd/mm/yyyy
+    m_num = re.search(r"\b(\d{1,2}[/-]\d{1,2}[/-]\d{4})\b", clean)
+    if m_num:
+        parsed_num = parse_due_date(m_num.group(1))
+        if parsed_num:
+            return {
+                "due_date": parsed_num,
+                "date_range_start": None,
+                "date_range_end": None,
+                "relative_date_label": None,
+                "matched_span": m_num.span(),
+                "is_range": False,
+            }
+
+    # 3. Exact short relative days: day after tomorrow / tomorrow / today
+    m_dat = re.search(r"\bday\s+after\s+tomorrow\b", clean, flags=re.IGNORECASE)
+    if m_dat:
+        return {
+            "due_date": (today + timedelta(days=2)).isoformat(),
+            "date_range_start": None,
+            "date_range_end": None,
+            "relative_date_label": "day after tomorrow",
+            "matched_span": m_dat.span(),
+            "is_range": False,
+        }
+
+    m_tom = re.search(r"\btomorrow\b", clean, flags=re.IGNORECASE)
+    if m_tom:
+        return {
+            "due_date": (today + timedelta(days=1)).isoformat(),
+            "date_range_start": None,
+            "date_range_end": None,
+            "relative_date_label": "tomorrow",
+            "matched_span": m_tom.span(),
+            "is_range": False,
+        }
+
+    m_tod = re.search(r"\btoday\b", clean, flags=re.IGNORECASE)
+    if m_tod:
+        return {
+            "due_date": today.isoformat(),
+            "date_range_start": None,
+            "date_range_end": None,
+            "relative_date_label": "today",
+            "matched_span": m_tod.span(),
+            "is_range": False,
+        }
+
+    # 4. Specific named weekday with "this" or "next" (e.g. "next Wednesday")
+    weekday_alt = "|".join(sorted(WEEKDAY_MAP.keys(), key=len, reverse=True))
+    m_wd = re.search(
+        rf"\b(?:(this|next)\s+)?({weekday_alt})(?:\s+(next\s+week|this\s+week|this\s+weekend))?\b",
+        clean,
+        flags=re.IGNORECASE,
+    )
+    if m_wd:
+        qualifier = (m_wd.group(1) or "").lower()
+        target_wd = WEEKDAY_MAP[m_wd.group(2).lower()]
+        suffix_scope = (m_wd.group(3) or "").lower()
+        if "next week" in suffix_scope or qualifier == "next":
+            next_mon = today + timedelta(days=(7 - today.weekday()))
+            resolved = next_mon + timedelta(days=target_wd)
+        else:
+            delta = (target_wd - today.weekday()) % 7
+            if delta == 0 and qualifier == "this":
+                delta = 0
+            resolved = today + timedelta(days=delta)
+        return {
+            "due_date": resolved.isoformat(),
+            "date_range_start": None,
+            "date_range_end": None,
+            "relative_date_label": m_wd.group(0).strip().lower(),
+            "matched_span": m_wd.span(),
+            "is_range": False,
+        }
+
+    # 5. Relative date ranges (never invent a single date)
+    m_nw = re.search(r"\bnext\s+week\b", clean, flags=re.IGNORECASE)
+    if m_nw:
+        next_mon = today + timedelta(days=(7 - today.weekday()))
+        next_sun = next_mon + timedelta(days=6)
+        return {
+            "due_date": None,
+            "date_range_start": next_mon.isoformat(),
+            "date_range_end": next_sun.isoformat(),
+            "relative_date_label": "next week",
+            "matched_span": m_nw.span(),
+            "is_range": True,
+        }
+
+    m_tw = re.search(r"\bthis\s+week\b", clean, flags=re.IGNORECASE)
+    if m_tw:
+        end_sun = today + timedelta(days=(6 - today.weekday()))
+        return {
+            "due_date": None,
+            "date_range_start": today.isoformat(),
+            "date_range_end": end_sun.isoformat(),
+            "relative_date_label": "this week",
+            "matched_span": m_tw.span(),
+            "is_range": True,
+        }
+
+    m_wknd = re.search(r"\bthis\s+weekend\b", clean, flags=re.IGNORECASE)
+    if m_wknd:
+        if today.weekday() == 5:
+            sat = today
+        elif today.weekday() == 6:
+            sat = today + timedelta(days=6)
+        else:
+            sat = today + timedelta(days=(5 - today.weekday()))
+        sun = sat + timedelta(days=1)
+        return {
+            "due_date": None,
+            "date_range_start": sat.isoformat(),
+            "date_range_end": sun.isoformat(),
+            "relative_date_label": "this weekend",
+            "matched_span": m_wknd.span(),
+            "is_range": True,
+        }
+
+    m_nm = re.search(r"\bnext\s+month\b", clean, flags=re.IGNORECASE)
+    if m_nm:
+        year, month = (today.year + 1, 1) if today.month == 12 else (today.year, today.month + 1)
+        last_day = calendar.monthrange(year, month)[1]
+        start = date(year, month, 1)
+        end = date(year, month, last_day)
+        return {
+            "due_date": None,
+            "date_range_start": start.isoformat(),
+            "date_range_end": end.isoformat(),
+            "relative_date_label": "next month",
+            "matched_span": m_nm.span(),
+            "is_range": True,
+        }
+
+    return {
+        "due_date": None,
+        "date_range_start": None,
+        "date_range_end": None,
+        "relative_date_label": None,
+        "matched_span": None,
+        "is_range": False,
+    }
+
+
+def _clean_task_title(raw_title: str, matched_span: tuple[int, int] | None = None) -> str:
+    """Remove trailing date expressions/prepositions and normalize capitalization."""
+    text = raw_title or ""
+    if matched_span is not None:
+        start, end = matched_span
+        before = text[:start]
+        after = text[end:]
+        before = re.sub(
+            r"(?:\s+(?:by|on|for|in|during|before|around|at|due))+\s*$",
+            "",
+            before,
+            flags=re.IGNORECASE,
+        )
+        text = f"{before} {after}"
+
+    text = re.sub(
+        r"^(?:to|for|that\s+i|about)\s+",
+        "",
+        text.strip(),
+        flags=re.IGNORECASE,
+    )
+    text = re.sub(r"[\s.,!?;:]+$", "", text)
+    text = " ".join(text.split())
+    if not text:
+        return ""
+    return text[0].upper() + text[1:]
+
+
+def _format_range_pretty(start_iso: str, end_iso: str) -> tuple[str, str]:
+    try:
+        s_pretty = date.fromisoformat(start_iso).strftime("%B %d, %Y")
+    except ValueError:
+        s_pretty = start_iso
+    try:
+        e_pretty = date.fromisoformat(end_iso).strftime("%B %d, %Y")
+    except ValueError:
+        e_pretty = end_iso
+    return s_pretty, e_pretty
+
+
+def _build_task_or_reminder_analysis(
+    *,
+    intent: str,
+    title: str,
+    date_info: dict,
+) -> dict:
+    """Construct canonical NEW_REQUEST analysis for create_task / create_reminder."""
+    result = empty_result("NEW_REQUEST")
+    due_date = date_info.get("due_date")
+    range_start = date_info.get("date_range_start")
+    range_end = date_info.get("date_range_end")
+    rel_label = date_info.get("relative_date_label")
+
+    details: dict = {
+        "title": title,
+        "task_title": title,
+        "description": title,
+    }
+    if rel_label:
+        details["relative_date_label"] = rel_label
+    if range_start and range_end:
+        details["date_range_start"] = range_start
+        details["date_range_end"] = range_end
+
+    if due_date:
+        details["due_date"] = due_date
+        if intent == "create_reminder":
+            details["reminder_date"] = due_date
+            result["summary"] = f"Schedule reminder: {title}"
+        else:
+            result["summary"] = f"Create task: {title}"
+        result["tasks"] = [{
+            "intent": intent,
+            "requires_approval": True,
+            "details": details,
+        }]
+        return result
+
+    details["due_date"] = None
+    result["summary"] = f"Create task: {title}"
+    result["tasks"] = [{
+        "intent": intent,
+        "requires_approval": True,
+        "details": details,
+    }]
+
+    if range_start and range_end and rel_label:
+        result["needs_clarification"] = True
+        s_pretty, e_pretty = _format_range_pretty(range_start, range_end)
+        if rel_label == "this weekend":
+            result["clarification_question"] = (
+                f'This weekend runs from {s_pretty} ({range_start}) to {e_pretty} ({range_end}). '
+                f'Which day this weekend would you like me to schedule "{title}" for (Saturday or Sunday)?'
+            )
+        elif rel_label == "next month":
+            result["clarification_question"] = (
+                f'Next month runs from {s_pretty} ({range_start}) to {e_pretty} ({range_end}). '
+                f'Which date next month would you like me to schedule "{title}" for?'
+            )
+        else:
+            result["clarification_question"] = (
+                f'{rel_label.capitalize()} runs from {s_pretty} ({range_start}) to {e_pretty} ({range_end}). '
+                f'Which day {rel_label} would you like me to schedule "{title}" for?'
+            )
+    elif intent == "create_reminder":
+        result["needs_clarification"] = True
+        result["clarification_question"] = (
+            f'Which date would you like me to schedule the reminder "{title}" for? '
+            "Please provide a day or date (for example, tomorrow or 2026-12-09)."
+        )
+
+    return result
+
+
+def resolve_date_reply_within_range(
+    user_text: str,
+    range_start: str | None = None,
+    range_end: str | None = None,
+    ref_date: date | None = None,
+) -> tuple[str | None, str | None]:
+    """Resolve a user's day/date reply inside an optional date range."""
+    today = ref_date or datetime.now(TIMEZONE).date()
+    clean = " ".join((user_text or "").strip().split())
+    lower = clean.lower()
+
+    # Explicit full date takes direct precedence
+    explicit = extract_all_dates(clean)
+    if explicit:
+        return explicit[0]["date"], None
+
+    parsed_num = parse_due_date(clean)
+    if parsed_num:
+        return parsed_num, None
+
+    if "day after tomorrow" in lower:
+        return (today + timedelta(days=2)).isoformat(), None
+    if "tomorrow" in lower:
+        return (today + timedelta(days=1)).isoformat(), None
+    if "today" in lower:
+        return today.isoformat(), None
+
+    # Weekday reply (e.g. "Wednesday", "Friday please", "Saturday")
+    weekday_alt = "|".join(sorted(WEEKDAY_MAP.keys(), key=len, reverse=True))
+    m_wd = re.search(rf"\b({weekday_alt})\b", lower)
+    if m_wd:
+        target_wd = WEEKDAY_MAP[m_wd.group(1)]
+        if range_start and range_end:
+            s_date = date.fromisoformat(range_start)
+            e_date = date.fromisoformat(range_end)
+            cursor = s_date
+            while cursor <= e_date:
+                if cursor.weekday() == target_wd:
+                    return cursor.isoformat(), None
+                cursor += timedelta(days=1)
+            return None, (
+                f'"{WEEKDAY_NAMES[target_wd]}" does not fall between '
+                f"{range_start} and {range_end}. Please pick a day in that range or provide an exact date."
+            )
+        delta = (target_wd - today.weekday()) % 7
+        return (today + timedelta(days=delta)).isoformat(), None
+
+    # Bare day-of-month reply when a month range exists (e.g. "10th", "the 15th", "12")
+    if range_start and range_end:
+        m_dom = re.fullmatch(
+            r"(?:the\s+)?(\d{1,2})(?:st|nd|rd|th)?(?:\s+of\s+(?:this|next)\s+month)?",
+            lower,
+        )
+        if m_dom:
+            day_num = int(m_dom.group(1))
+            s_date = date.fromisoformat(range_start)
+            e_date = date.fromisoformat(range_end)
+            try:
+                candidate = date(s_date.year, s_date.month, day_num)
+                if s_date <= candidate <= e_date:
+                    return candidate.isoformat(), None
+            except ValueError:
+                pass
+            return None, (
+                f"Day {day_num} is not a valid date between {range_start} and {range_end}. "
+                "Please choose another date."
+            )
+
+    return None, None
+
+
+def _recover_task_context_from_history(
+    prior_history: list[dict],
+    last_assistant_message: str,
+) -> dict | None:
+    """Recover task intent, title, and relative date range from prior turns."""
+    # Extract title if quoted in assistant question: schedule "Renew my driving licence" for
+    quoted_title = None
+    m_q = re.search(r'schedule\s+"([^"]+)"\s+for', last_assistant_message, flags=re.IGNORECASE)
+    if m_q:
+        quoted_title = m_q.group(1).strip()
+
+    # Extract range dates if present in assistant question: (2026-11-30) to ... (2026-12-06)
+    iso_dates = re.findall(r"\b(\d{4}-\d{2}-\d{2})\b", last_assistant_message)
+    range_start = iso_dates[0] if len(iso_dates) >= 2 else None
+    range_end = iso_dates[1] if len(iso_dates) >= 2 else None
+
+    rel_label = None
+    for lbl in ("next week", "this weekend", "next month", "this week"):
+        if lbl in last_assistant_message.lower():
+            rel_label = lbl
+            break
+
+    prior_intent = "create_task"
+    recovered_title = quoted_title
+
+    for msg in reversed(prior_history):
+        if msg.get("role") != "user":
+            continue
+        content = str(msg.get("content") or "").strip()
+        if not content:
+            continue
+        parsed = _extract_explicit_task_or_reminder(content)
+        if parsed is not None:
+            prior_intent = parsed["intent"]
+            recovered_title = recovered_title or parsed["title"]
+            if not range_start:
+                range_start = parsed["date_info"].get("date_range_start")
+                range_end = parsed["date_info"].get("date_range_end")
+            if not rel_label:
+                rel_label = parsed["date_info"].get("relative_date_label")
+            break
+
+    if not recovered_title:
+        return None
+
+
+    return {
+        "intent": prior_intent,
+        "title": recovered_title,
+        "date_range_start": range_start,
+        "date_range_end": range_end,
+        "relative_date_label": rel_label,
+    }
+
+
+def _extract_explicit_task_or_reminder(user_text: str) -> dict | None:
+    """Detect natural-language task creation and non-bill reminders."""
+    text = " ".join((user_text or "").strip().split())
+    lower = text.lower()
+    if not text:
+        return None
+
+
+    # 1. Explicit task phrasing ("Add a task to ...", "Create a task to ...")
+    m_task = re.match(
+        r"^(?:please\s+)?(?:add|create|make|schedule|set\s+up|log|record|save)\s+"
+        r"(?:a|an|my|new|the)?\s*(?:to-?do\s+)?tasks?"
+        r"(?:\s*[:\-]\s*|\s+(?:to|for|called|named|titled)\s+|\s+)(.+)$",
+        text,
+        flags=re.IGNORECASE,
+    )
+    if m_task:
+        raw_tail = m_task.group(1).strip()
+        date_info = resolve_relative_date_expression(raw_tail)
+        title = _clean_task_title(raw_tail, date_info.get("matched_span"))
+        if title:
+            return {"intent": "create_task", "title": title, "date_info": date_info}
+
+    has_hedge = _has_uncertainty_hedge(lower)
+    has_bill_word = any(
+        w in lower
+        for w in (
+            "bill",
+            "electricity",
+            "internet",
+            "water",
+            "gas",
+            "bescom",
+            "tneb",
+            "bwssb",
+        )
+    )
+    has_other_agent_domain = any(
+        w in lower
+        for w in (
+            "document",
+            "documents",
+            "grocery",
+            "groceries",
+            "shopping list",
+            "flight",
+            "hotel",
+            "trip",
+            "travel",
+            "appointment",
+            "appointments",
+        )
+    )
+
+    # 2. Non-bill general reminder ("Remind me to submit my application tomorrow.")
+    if not has_bill_word and not has_hedge:
+        m_rem = re.match(
+            r"^(?:please\s+)?remind\s+me\s+(?:to\s+)?(.+)$",
+            text,
+            flags=re.IGNORECASE,
+        )
+        if m_rem:
+            raw_tail = m_rem.group(1).strip()
+            if not re.fullmatch(r"(?:about|for|on)?\s*(?:it|that|this)\.?!?", raw_tail.lower()):
+                date_info = resolve_relative_date_expression(raw_tail)
+                title = _clean_task_title(raw_tail, date_info.get("matched_span"))
+                if title:
+                    return {"intent": "create_reminder", "title": title, "date_info": date_info}
+
+    # 3. Natural obligation task phrasing ("I need to clean my room this weekend.", "I have to renew my insurance next month.")
+    if not has_hedge and not has_bill_word and not has_other_agent_domain:
+        m_obl = re.match(
+            r"^(?:i\s+(?:need|have|got|want|'d\s+like)\s+to|i\s+must)\s+(.+)$",
+            text,
+            flags=re.IGNORECASE,
+        )
+        if m_obl:
+            raw_tail = m_obl.group(1).strip()
+            date_info = resolve_relative_date_expression(raw_tail)
+            title = _clean_task_title(raw_tail, date_info.get("matched_span"))
+            if title:
+                return {"intent": "create_task", "title": title, "date_info": date_info}
+
+    return None
+
+
+DELETION_ACTION_VERBS = (
+    "delete",
+    "remove",
+    "cancel",
+    "drop",
+    "discard",
+    "clear",
+)
+
+
+def _extract_deletion_cancellation_tasks(user_text: str) -> dict | None:
+    """
+    Detect single- or multi-action deletion, cancellation, and removal requests
+    across bills (`delete_bill`), reminders (`cancel_reminder`), and tasks (`delete_task`).
+    """
+    text = " ".join((user_text or "").strip().split())
+    lower = text.lower()
+    if not text:
+        return None
+
+    # Never intercept workflow-level cancel phrases handled earlier.
+    if lower in {
+        "cancel everything",
+        "cancel the workflow",
+        "cancel this workflow",
+        "cancel all tasks",
+    }:
+        return None
+
+    has_action_verb = any(re.search(rf"\b{v}\b", lower) for v in DELETION_ACTION_VERBS)
+    if not has_action_verb:
+        return None
+
+    has_target_noun = bool(re.search(r"\b(?:bills?|reminders?|tasks?)\b", lower))
+    if not has_target_noun:
+        return None
+
+    # Split multi-action requests cleanly while preserving standalone clauses.
+    raw_clauses = [
+        part.strip(" ,;.")
+        for part in re.split(r"\s*(?:,|;|\band\b|\bthen\b|\balso\b)\s*", text, flags=re.IGNORECASE)
+        if part.strip(" ,;.")
+    ]
+    if not raw_clauses:
+        return None
+
+    # Inherit explicit bill context (category/provider) across clauses when e.g.
+    # "Delete my old electricity bill, cancel its reminder, and remove the related payment task."
+    global_category = extract_bill_category(text)
+    global_provider = extract_bill_provider(text)
+    if global_category == "utility":
+        global_category = None
+
+    tasks: list[dict] = []
+    bill_task_index: int | None = None
+    last_verb_seen: str | None = None
+
+    for clause in raw_clauses:
+        cl = clause.lower()
+        clause_verb = next(
+            (v for v in DELETION_ACTION_VERBS if re.search(rf"\b{v}\b", cl)),
+            None,
+        )
+        if clause_verb:
+            last_verb_seen = clause_verb
+        elif last_verb_seen is None:
+            continue
+
+        # Target-noun precedence avoids misclassifying "electricity bill reminder" as delete_bill
+        # or "electricity bill payment task" as delete_bill.
+        has_reminder_noun = bool(re.search(r"\breminders?\b", cl))
+        has_task_noun = bool(re.search(r"\btasks?\b", cl))
+        has_bill_noun = bool(re.search(r"\bbills?\b", cl))
+
+        cl_cat = extract_bill_category(clause)
+        if cl_cat == "utility":
+            cl_cat = None
+        cl_prov = extract_bill_provider(clause)
+
+        is_ref_link = bool(
+            re.search(r"\b(?:its|related|linked|that|this|the|corresponding|associated)\b", cl)
+        )
+
+        if has_task_noun:
+            clean_q = re.sub(
+                r"\b(?:please|delete|remove|cancel|drop|discard|clear|my|the|a|an|this|that|its|related|linked|corresponding|associated|tasks?)\b",
+                " ",
+                cl,
+                flags=re.IGNORECASE,
+            )
+            title_query = " ".join(clean_q.split()) or None
+            eff_cat = cl_cat or (global_category if (bill_task_index is not None and is_ref_link) else None)
+            eff_prov = cl_prov or (global_provider if (bill_task_index is not None and is_ref_link) else None)
+            details: dict = {
+                "linked_to_bill": bool(bill_task_index is not None and is_ref_link),
+            }
+            if title_query:
+                details["title_query"] = title_query
+            if eff_cat:
+                details["category"] = eff_cat
+                details["bill_type"] = eff_cat
+            if eff_prov:
+                details["provider"] = eff_prov
+            task_entry: dict = {
+                "intent": "delete_task",
+                "requires_approval": True,
+                "details": details,
+            }
+            if bill_task_index is not None and details["linked_to_bill"]:
+                task_entry["depends_on"] = [bill_task_index]
+            tasks.append(task_entry)
+            continue
+
+        if has_reminder_noun:
+            clean_q = re.sub(
+                r"\b(?:please|delete|remove|cancel|drop|discard|clear|my|the|a|an|this|that|its|related|linked|corresponding|associated|for|to|of|reminders?)\b",
+                " ",
+                cl,
+                flags=re.IGNORECASE,
+            )
+            title_query = " ".join(clean_q.split()) or None
+            eff_cat = cl_cat or (global_category if (bill_task_index is not None and is_ref_link) else None)
+            eff_prov = cl_prov or (global_provider if (bill_task_index is not None and is_ref_link) else None)
+            details = {
+                "linked_to_bill": bool(bill_task_index is not None and is_ref_link),
+            }
+            if title_query:
+                details["title_query"] = title_query
+            if eff_cat:
+                details["category"] = eff_cat
+                details["bill_type"] = eff_cat
+            if eff_prov:
+                details["provider"] = eff_prov
+            rem_entry: dict = {
+                "intent": "cancel_reminder",
+                "requires_approval": True,
+                "details": details,
+            }
+            if bill_task_index is not None and details["linked_to_bill"]:
+                rem_entry["depends_on"] = [bill_task_index]
+            tasks.append(rem_entry)
+            continue
+
+        if has_bill_noun:
+            amt, _ = extract_amount_and_currency(clause)
+            dates = extract_all_dates(clause)
+            due_val = dates[0]["date"] if dates else None
+            is_old = bool(re.search(r"\b(?:old|older|previous|past|earlier|last)\b", cl))
+            details = {
+                "is_old": is_old,
+            }
+            eff_cat = cl_cat or global_category or "utility"
+            details["category"] = eff_cat
+            details["bill_type"] = eff_cat
+            if cl_prov or global_provider:
+                details["provider"] = cl_prov or global_provider
+            if amt is not None:
+                details["amount"] = amt
+            if due_val:
+                details["due_date"] = due_val
+
+            if bill_task_index is None:
+                bill_task_index = len(tasks)
+            tasks.append({
+                "intent": "delete_bill",
+                "requires_approval": True,
+                "details": details,
+            })
+
+    if not tasks:
+        return None
+
+    # Update any earlier task dependency if bill clause appeared after another clause cleanly.
+    if bill_task_index is not None and bill_task_index > 0:
+        for idx, item in enumerate(tasks):
+            if idx != bill_task_index and item["details"].get("linked_to_bill") and not item.get("depends_on"):
+                item["depends_on"] = [bill_task_index]
+
+    intent_labels = {
+        "delete_bill": "delete bill",
+        "cancel_reminder": "cancel reminder",
+        "delete_task": "remove task",
+    }
+    summary = ", ".join(intent_labels[t["intent"]] for t in tasks).capitalize()
+    res = empty_result("NEW_REQUEST")
+    res["summary"] = summary
+    res["tasks"] = tasks
+    return res
+
+
+def _resolve_deletion_selection_reply(
+    user_text: str,
+    prior_history: list[dict],
+    last_assistant_raw: str,
+) -> dict | None:
+    """Resolve numbered/date/amount/ID disambiguation replies during delete/cancel clarification."""
+    if not last_assistant_raw:
+        return None
+
+    lines = last_assistant_raw.splitlines()
+    candidates: list[dict] = []
+    for line in lines:
+        m = re.match(
+            r"^\s*(\d+)\.\s+(.+?)\[(Bill ID|Reminder ID|Task ID):\s*([^\]]+)\]",
+            line.strip(),
+            flags=re.IGNORECASE,
+        )
+        if m:
+            candidates.append({
+                "index": int(m.group(1)),
+                "line": line.strip(),
+                "id_label": m.group(3).lower(),
+                "record_id": m.group(4).strip(),
+            })
+
+    if not candidates:
+        return None
+
+    clean = " ".join((user_text or "").strip().split())
+    lower = clean.lower()
+    chosen = None
+
+    # 1. Explicit ID substring match
+    for cand in candidates:
+        rid_l = cand["record_id"].lower()
+        if rid_l in lower or rid_l[:8] in lower:
+            chosen = cand
+            break
+
+    # 2. Numeric or ordinal pick ("1", "option 2", "first", "the second one")
+    if chosen is None:
+        ordinals = {"first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5}
+        picked_idx = None
+        m_num = re.fullmatch(r"(?:option\s+|number\s+|#)?(\d+)(?:\s+one)?\.?", lower)
+        if m_num:
+            picked_idx = int(m_num.group(1))
+        else:
+            for word, idx_val in ordinals.items():
+                if re.search(rf"\b{word}\b", lower):
+                    picked_idx = idx_val
+                    break
+        if picked_idx is not None:
+            chosen = next((c for c in candidates if c["index"] == picked_idx), None)
+
+    # 3. Date match ("October 10", "2026-10-10")
+    if chosen is None:
+        dates = extract_all_dates(clean)
+        iso_pick = dates[0]["date"] if dates else parse_due_date(clean)
+        if iso_pick:
+            chosen = next((c for c in candidates if iso_pick in c["line"]), None)
+
+    # 4. Amount match ("₹950", "950")
+    if chosen is None:
+        amt, _ = extract_amount_and_currency(clean)
+        if amt is None:
+            m_plain = re.fullmatch(r"[₹$]?\s*([0-9][0-9,]*(?:\.\d{1,2})?)\s*", lower)
+            if m_plain:
+                try:
+                    amt = float(m_plain.group(1).replace(",", ""))
+                except ValueError:
+                    amt = None
+        if amt is not None:
+            amt_tokens = {f"{int(amt):,}", str(int(amt))} if amt.is_integer() else {f"{amt:,.2f}", str(amt)}
+            hits = [c for c in candidates if any(tok in c["line"] for tok in amt_tokens)]
+            if len(hits) == 1:
+                chosen = hits[0]
+
+    # 5. Provider/keyword match
+    if chosen is None:
+        words = [w for w in re.split(r"\W+", lower) if len(w) >= 3 and w not in {"the", "one", "bill", "reminder", "task", "select", "delete"}]
+        if words:
+            hits = [c for c in candidates if all(w in c["line"].lower() for w in words)]
+            if len(hits) == 1:
+                chosen = hits[0]
+
+    if chosen is None:
+        err = empty_result("UNKNOWN")
+        err["needs_clarification"] = True
+        err["clarification_question"] = (
+            "Please reply with the number (for example, 1 or 2), due date, or ID from the list above so I select the right record."
+        )
+        return err
+
+    # Recover originating multi-action (or single-action) delete/cancel request from history.
+    base_plan = None
+    for msg in reversed(prior_history):
+        if msg.get("role") != "user":
+            continue
+        parsed = _extract_deletion_cancellation_tasks(str(msg.get("content") or ""))
+        if parsed is not None:
+            base_plan = parsed
+            break
+
+    if base_plan is None:
+        base_plan = empty_result("NEW_REQUEST")
+        if "bill" in chosen["id_label"]:
+            base_plan["tasks"] = [{"intent": "delete_bill", "requires_approval": True, "details": {}}]
+        elif "reminder" in chosen["id_label"]:
+            base_plan["tasks"] = [{"intent": "cancel_reminder", "requires_approval": True, "details": {}}]
+        else:
+            base_plan["tasks"] = [{"intent": "delete_task", "requires_approval": True, "details": {}}]
+
+    selected_id = chosen["record_id"]
+    for t in base_plan["tasks"]:
+        details = t.setdefault("details", {})
+        if "bill" in chosen["id_label"]:
+            if t["intent"] == "delete_bill" or details.get("linked_to_bill"):
+                details["bill_id"] = selected_id
+        elif "reminder" in chosen["id_label"] and t["intent"] == "cancel_reminder":
+            details["reminder_id"] = selected_id
+        elif "task" in chosen["id_label"] and t["intent"] == "delete_task":
+            details["target_task_id"] = selected_id
+
+    return base_plan
+
+
 def local_detect_intent(user_text, conversation_history=None):
     """
     Deterministic intent detection for local development.
@@ -768,12 +1657,12 @@ def local_detect_intent(user_text, conversation_history=None):
     ]
 
     last_assistant_message = ""
+    last_assistant_raw = ""
 
     for message in reversed(prior_history):
         if message.get("role") == "assistant":
-            last_assistant_message = str(
-                message.get("content", "")
-            ).lower()
+            last_assistant_raw = str(message.get("content", ""))
+            last_assistant_message = last_assistant_raw.lower()
             break
 
     result = empty_result()
@@ -789,14 +1678,17 @@ def local_detect_intent(user_text, conversation_history=None):
         result["summary"] = "User requested workflow cancellation."
         return result
 
-    if any(phrase in normalized for phrase in [
-        "cancel the previous one",
-        "cancel previous one",
-        "cancel the last one",
-        "cancel last one",
-        "cancel that",
-        "cancel it",
-    ]):
+    if any(
+        re.search(rf"\b{phrase}\b", normalized)
+        for phrase in [
+            r"cancel the previous one",
+            r"cancel previous one",
+            r"cancel the last one",
+            r"cancel last one",
+            r"cancel that",
+            r"cancel it",
+        ]
+    ) and not re.search(r"\b(?:bill|reminder|task)\b", normalized):
         if prior_history:
             result["decision"] = "CANCEL_WORKFLOW"
             result["decision_target"] = "previous"
@@ -863,9 +1755,25 @@ def local_detect_intent(user_text, conversation_history=None):
             )
         return result
 
-    # 5. Remove a task.
-    if "remove" in normalized and (
-        "reminder" in normalized or "task" in normalized
+    # 5. Remove a task from a pending plan (only during active plan negotiation or explicit "from plan").
+    plan_awaiting_decision = any(
+        phrase in last_assistant_message
+        for phrase in (
+            "proposed plan",
+            "accept this plan",
+            "would you like to proceed",
+            "waiting for your permission",
+            "approve or reject",
+        )
+    )
+    if (
+        "remove" in normalized
+        and ("reminder" in normalized or "task" in normalized)
+        and (
+            plan_awaiting_decision
+            or any(p in normalized for p in ("from the plan", "from this plan", "from plan"))
+        )
+        and "delete " not in normalized
     ):
         result["decision"] = "REMOVE_TASK"
         result["decision_target"] = (
@@ -1010,19 +1918,42 @@ def local_detect_intent(user_text, conversation_history=None):
             }]
             return result
 
-    # 7c. Multi-turn confirmation after an ambiguous-statement clarification
-    # ("Check saved bill", "Add it", "Save it", "Set a reminder").
+    # 7c. Multi-turn confirmation after an ambiguous-statement clarification or read-only lookup
+    # ("Yes" to reminder offer, "Check saved bill", "Add it", "Save it", "Set a reminder").
     ambiguous_prompt_asked = any(
         phrase in last_assistant_message
         for phrase in (
             "what would you like me to do",
             "would you like me to check your saved bill",
+            "would you like a reminder before the due date",
+            "would you like to add it or set a reminder",
+            "would you like to add a new bill or set a reminder",
+            "would you like a reminder or to add a newer bill",
         )
     )
     if ambiguous_prompt_asked:
         hist_ctx = _resolve_bill_context_from_history(prior_history)
         cat = hist_ctx["category"]
         prov = hist_ctx["provider"]
+        is_affirmative = bool(
+            re.fullmatch(
+                r"(?:yes(?:\s+please)?|yeah|yep|sure|ok|okay|please|yes,\s*please|yes\s+do\s+that)\.?!?",
+                normalized,
+            )
+        )
+        is_negative = bool(
+            re.fullmatch(
+                r"(?:no(?:\s+thanks)?|nope|not\s+now|no,\s*thanks)\.?!?",
+                normalized,
+            )
+        )
+        if is_negative:
+            result["decision"] = "UNKNOWN"
+            result["needs_clarification"] = True
+            result["clarification_question"] = (
+                "Okay, I won't schedule or add anything right now. Let me know if you need help with your bills later!"
+            )
+            return result
         if re.search(r"\b(?:add|save|record|log|enter)\b", normalized):
             amt, curr = extract_amount_and_currency(text)
             if amt is None:
@@ -1030,7 +1961,7 @@ def local_detect_intent(user_text, conversation_history=None):
                 curr = hist_ctx["currency"]
             dates = extract_all_dates(text)
             due_date, rem_date = _assign_due_and_reminder_dates(text, dates)
-            if not due_date:
+            if not due_date and "you don't have any saved" not in last_assistant_message:
                 due_date = hist_ctx["due_date"]
             return _build_manual_bill_response(
                 category=cat,
@@ -1044,7 +1975,7 @@ def local_detect_intent(user_text, conversation_history=None):
             )
         if re.search(r"\b(?:check|show|due\s+date|saved)\b", normalized) and (
             not extract_bill_provider(text) or "saved" in normalized
-        ):
+        ) and not re.search(r"\b(?:remind|reminder)\b", normalized):
             qtype = "due_date" if (cat != "utility" or "due" in normalized) else "upcoming"
             details: dict = {
                 "query_type": qtype,
@@ -1060,7 +1991,9 @@ def local_detect_intent(user_text, conversation_history=None):
                 "details": details,
             }]
             return result
-        if re.search(r"\b(?:remind|reminder)\b", normalized):
+        if re.search(r"\b(?:remind|reminder)\b", normalized) or (
+            is_affirmative and "would you like a reminder" in last_assistant_message
+        ):
             dates = extract_all_dates(text)
             due_date = dates[0]["date"] if dates else hist_ctx["due_date"]
             eff_days = extract_reminder_days(normalized) or 3
@@ -1080,6 +2013,62 @@ def local_detect_intent(user_text, conversation_history=None):
                 "details": rem_details,
             }]
             return result
+
+    # 7d. Multi-turn date clarification for task creation / general reminders
+    # (e.g. assistant asked "Which day next week would you like me to schedule ...").
+    if (
+        "would you like me to schedule \"" in last_assistant_message
+        or any(
+            phrase in last_assistant_message
+            for phrase in (
+                "which day next week",
+                "which day this weekend",
+                "which day this week",
+                "which date next month",
+            )
+        )
+    ):
+        task_ctx = _recover_task_context_from_history(prior_history, last_assistant_raw)
+        if task_ctx is not None:
+            resolved_date, err_msg = resolve_date_reply_within_range(
+                text,
+                range_start=task_ctx.get("date_range_start"),
+                range_end=task_ctx.get("date_range_end"),
+            )
+            if resolved_date:
+                date_payload = {
+                    "due_date": resolved_date,
+                    "date_range_start": task_ctx.get("date_range_start"),
+                    "date_range_end": task_ctx.get("date_range_end"),
+                    "relative_date_label": task_ctx.get("relative_date_label"),
+                }
+                return _build_task_or_reminder_analysis(
+                    intent=task_ctx["intent"],
+                    title=task_ctx["title"],
+                    date_info=date_payload,
+                )
+            if err_msg:
+                result["decision"] = "UNKNOWN"
+                result["needs_clarification"] = True
+                result["clarification_question"] = err_msg
+                return result
+
+    # 7e. Multi-turn disambiguation selection for bill / reminder / task deletion & cancellation.
+    if any(
+        phrase in last_assistant_message
+        for phrase in (
+            "which bill would you like me to delete",
+            "which reminder would you like me to cancel",
+            "which task would you like me to remove",
+            "which bill would you like to delete",
+            "[bill id:",
+            "[reminder id:",
+            "[task id:",
+        )
+    ):
+        resolved_sel = _resolve_deletion_selection_reply(text, prior_history, last_assistant_raw)
+        if resolved_sel is not None:
+            return resolved_sel
 
     # 8. Recognize local read-only bill queries BEFORE lookup/provider clarification fallbacks
     # so questions like "Which of my bills is due first?" are never treated as provider names.
@@ -1206,6 +2195,23 @@ def local_detect_intent(user_text, conversation_history=None):
             }
         }]
         return result
+
+    # 9b. Detect multi-action or single-action deletion, cancellation & removal requests
+    # BEFORE generic task/bill fallbacks so "Delete my old electricity bill, cancel its
+    # reminder, and remove the related payment task." never falls through or calls BESCOM.
+    deletion_match = _extract_deletion_cancellation_tasks(text)
+    if deletion_match is not None:
+        return deletion_match
+
+    # 9c. Detect natural-language task creation & non-bill reminders BEFORE bill fallback
+    # so "Create a task to pay my electricity bill on December 20." never triggers bill_status.
+    task_match = _extract_explicit_task_or_reminder(text)
+    if task_match is not None:
+        return _build_task_or_reminder_analysis(
+            intent=task_match["intent"],
+            title=task_match["title"],
+            date_info=task_match["date_info"],
+        )
 
     # 10. Detect manual bill entry vs external bill lookup vs standalone reminder.
     bill_related = any(word in normalized for word in [
@@ -1438,6 +2444,107 @@ def _is_development_mode() -> bool:
     return os.getenv("DEVELOPMENT_MODE", "false").strip().lower() == "true"
 
 
+def _postprocess_task_dates(
+    user_text: str,
+    conversation_history: list[dict] | None,
+    validated: dict,
+) -> dict:
+    """Enforce deterministic date-range safety & multi-turn day recovery on LLM results."""
+    tasks = validated.get("tasks") or []
+    task_items = [t for t in tasks if t.get("intent") in {"create_task", "create_reminder"}]
+
+    date_info = resolve_relative_date_expression(user_text)
+    if task_items and date_info.get("is_range"):
+        first = task_items[0]
+        details = first.get("details") or {}
+        title = (
+            details.get("title")
+            or details.get("task_title")
+            or details.get("description")
+            or _clean_task_title(user_text, date_info.get("matched_span"))
+        )
+        return validate_result(
+            _build_task_or_reminder_analysis(
+                intent=first["intent"],
+                title=title,
+                date_info=date_info,
+            )
+        )
+
+    history = conversation_history or []
+    prior_history = (
+        history[:-1]
+        if history
+        and history[-1].get("role") == "user"
+        and str(history[-1].get("content", "")).strip() == user_text.strip()
+        else history
+    )
+    last_assistant_raw = ""
+    for msg in reversed(prior_history):
+        if msg.get("role") == "assistant":
+            last_assistant_raw = str(msg.get("content", ""))
+            break
+
+    last_l = last_assistant_raw.lower()
+    if (
+        (validated.get("decision") in {"ANSWER_CLARIFICATION", "UNKNOWN"} or not task_items)
+        and (
+            "would you like me to schedule \"" in last_l
+            or any(
+                p in last_l
+                for p in (
+                    "which day next week",
+                    "which day this weekend",
+                    "which day this week",
+                    "which date next month",
+                )
+            )
+        )
+    ):
+        ctx = _recover_task_context_from_history(prior_history, last_assistant_raw)
+        if ctx is not None:
+            resolved_date, err_msg = resolve_date_reply_within_range(
+                user_text,
+                range_start=ctx.get("date_range_start"),
+                range_end=ctx.get("date_range_end"),
+            )
+            if resolved_date:
+                return validate_result(
+                    _build_task_or_reminder_analysis(
+                        intent=ctx["intent"],
+                        title=ctx["title"],
+                        date_info={
+                            "due_date": resolved_date,
+                            "date_range_start": ctx.get("date_range_start"),
+                            "date_range_end": ctx.get("date_range_end"),
+                            "relative_date_label": ctx.get("relative_date_label"),
+                        },
+                    )
+                )
+            if err_msg:
+                err_res = empty_result("UNKNOWN")
+                err_res["needs_clarification"] = True
+                err_res["clarification_question"] = err_msg
+                return validate_result(err_res)
+
+    if any(
+        phrase in last_l
+        for phrase in (
+            "which bill would you like me to delete",
+            "which reminder would you like me to cancel",
+            "which task would you like me to remove",
+            "[bill id:",
+            "[reminder id:",
+            "[task id:",
+        )
+    ):
+        resolved_sel = _resolve_deletion_selection_reply(user_text, prior_history, last_assistant_raw)
+        if resolved_sel is not None:
+            return validate_result(resolved_sel)
+
+    return validated
+
+
 async def detect_intent(
     user_text: str,
     conversation_history: list[dict] | None = None
@@ -1459,4 +2566,8 @@ async def detect_intent(
         user_text=user_text,
         conversation_history=conversation_history,
     )
-    return validate_result(result)
+    return _postprocess_task_dates(
+        user_text,
+        conversation_history,
+        validate_result(result),
+    )

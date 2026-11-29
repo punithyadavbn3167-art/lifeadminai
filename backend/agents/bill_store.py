@@ -249,15 +249,21 @@ def get_bill(bill_id: str) -> dict[str, Any] | None:
     return dict(row) if row else None
 
 
-def get_user_bills(user_id: str, limit: int = 50) -> list[dict[str, Any]]:
+def get_user_bills(
+    user_id: str,
+    limit: int = 50,
+    *,
+    include_deleted: bool = False,
+) -> list[dict[str, Any]]:
     if not isinstance(user_id, str) or not user_id.strip():
         raise ValueError("A valid user_id is required to retrieve bills.")
     initialize_bills_table()
+    where_sql = "user_id = ?" if include_deleted else "user_id = ? AND UPPER(COALESCE(status, 'SAVED')) != 'DELETED'"
     with get_connection() as conn:
         rows = conn.execute(
-            """
+            f"""
             SELECT * FROM bills
-            WHERE user_id = ?
+            WHERE {where_sql}
             ORDER BY due_date ASC, created_at ASC
             LIMIT ?
             """,
@@ -435,6 +441,127 @@ def query_user_bills(
         "totals_by_currency": totals_by_currency,
         "missing_amount_count": missing_amount_count,
     }
+
+
+def find_bills_for_deletion(
+    user_id: str,
+    *,
+    bill_id: str | None = None,
+    category: str | None = None,
+    provider: str | None = None,
+    due_date: str | None = None,
+    amount: float | int | None = None,
+    is_old: bool = False,
+    today: date | None = None,
+    limit: int = 100,
+) -> list[dict[str, Any]]:
+    """Find non-deleted bills belonging strictly to user_id for deletion."""
+    bills = get_user_bills(user_id, limit=limit, include_deleted=False)
+    if bill_id:
+        clean_bid = str(bill_id).strip()
+        return [b for b in bills if b.get("bill_id") == clean_bid]
+
+    clean_cat = category.strip().lower() if isinstance(category, str) and category.strip() else None
+    clean_prov = provider.strip().upper() if isinstance(provider, str) and provider.strip() else None
+    if clean_prov and clean_cat and clean_prov == clean_cat.upper():
+        clean_prov = None
+
+    filtered = bills
+    if clean_cat and clean_cat != "utility":
+        filtered = [
+            b
+            for b in filtered
+            if str(b.get("category") or "").strip().lower() == clean_cat
+            or clean_cat in str(b.get("provider") or "").strip().lower()
+        ]
+    if clean_prov:
+        prov_matches = [
+            b for b in filtered if clean_prov in str(b.get("provider") or "").strip().upper()
+        ]
+        if prov_matches:
+            filtered = prov_matches
+    if due_date:
+        due_matches = [b for b in filtered if str(b.get("due_date") or "")[:10] == str(due_date)[:10]]
+        if due_matches:
+            filtered = due_matches
+    if amount is not None:
+        amt_val = round(float(amount), 2)
+        amt_matches = [
+            b
+            for b in filtered
+            if b.get("amount") is not None and round(float(b["amount"]), 2) == amt_val
+        ]
+        if amt_matches:
+            filtered = amt_matches
+
+    if is_old and len(filtered) > 1:
+        ref_iso = (today or datetime.now(TIMEZONE).date()).isoformat()
+        old_bucket = [
+            b
+            for b in filtered
+            if str(b.get("due_date") or "")[:10] < ref_iso or _is_paid_bill(b)
+        ]
+        if old_bucket:
+            return old_bucket
+
+    return filtered
+
+
+def soft_delete_bill(
+    user_id: str,
+    bill_id: str,
+    *,
+    conn: sqlite3.Connection | None = None,
+) -> dict[str, Any]:
+    """Soft-delete an owned bill (status='DELETED'), optionally inside an external transaction."""
+    clean_user = str(user_id or "").strip()
+    clean_bill = str(bill_id or "").strip()
+    if not clean_user:
+        raise ValueError("A valid user_id is required.")
+    if not clean_bill:
+        raise ValueError("A valid bill_id is required.")
+
+    initialize_bills_table()
+    now = current_timestamp()
+
+    def _run(db_conn: sqlite3.Connection) -> dict[str, Any]:
+        existing = db_conn.execute(
+            "SELECT * FROM bills WHERE bill_id = ?",
+            (clean_bill,),
+        ).fetchone()
+        if existing is None:
+            raise LookupError("Bill not found.")
+        if existing["user_id"] != clean_user:
+            raise PermissionError("Bill does not belong to this user.")
+        if str(existing["status"] or "").upper() == "DELETED":
+            res = dict(existing)
+            res["already_deleted"] = True
+            return res
+
+        db_conn.execute(
+            "UPDATE bills SET status = 'DELETED', updated_at = ? WHERE bill_id = ? AND user_id = ?",
+            (now, clean_bill, clean_user),
+        )
+        updated = db_conn.execute(
+            "SELECT * FROM bills WHERE bill_id = ?",
+            (clean_bill,),
+        ).fetchone()
+        res = dict(updated)
+        res["already_deleted"] = False
+        return res
+
+    if conn is not None:
+        return _run(conn)
+
+    with get_connection() as own_conn:
+        own_conn.execute("BEGIN IMMEDIATE")
+        try:
+            res = _run(own_conn)
+            own_conn.commit()
+            return res
+        except Exception:
+            own_conn.rollback()
+            raise
 
 
 initialize_bills_table()

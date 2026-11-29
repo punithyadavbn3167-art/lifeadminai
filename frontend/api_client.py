@@ -524,6 +524,25 @@ class LifeAdminAPIClient:
             "POST", f"/notifications/reminders/{reminder_id}/complete"
         )
 
+    # --------------------------------------------------
+    # USER TASKS
+    # --------------------------------------------------
+
+    def list_tasks(
+        self,
+        status: str | None = None,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        return self._request(
+            "GET",
+            "/tasks",
+            params={"status": status, "limit": limit, "offset": offset},
+        )
+
+    def complete_task(self, task_id: str) -> dict[str, Any]:
+        return self._request("POST", f"/tasks/{task_id}/complete")
+
     def process_due_reminders(self) -> dict[str, Any]:
         return self._request("POST", "/notifications/process-due")
 

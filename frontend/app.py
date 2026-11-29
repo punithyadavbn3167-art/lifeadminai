@@ -17,6 +17,7 @@ from components.preferences_view import render_preferences_view
 from components.reminders_view import render_reminders_view
 from components.settings_view import render_settings_view
 from components.sidebar import render_sidebar
+from components.tasks_view import render_tasks_view
 from components.utils import DISPLAY_TZ, parse_iso_datetime, render_html
 from components.workflows_view import render_workflows_view
 
@@ -252,6 +253,8 @@ def main() -> None:
         )
     elif active_view == "Workflows":
         render_workflows_view(api_client=api_client, user_id=user_id)
+    elif active_view == "Tasks":
+        render_tasks_view(api_client=api_client, user_id=user_id)
     elif active_view == "Reminders":
         render_reminders_view(api_client=api_client, user_id=user_id)
     elif active_view == "Preferences":

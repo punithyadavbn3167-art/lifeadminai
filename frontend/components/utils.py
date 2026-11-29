@@ -116,6 +116,45 @@ def format_task_description(task: dict[str, Any]) -> str:
     if intent == "bill_payment":
         provider = entities.get("provider") or "bill"
         return f"Process {provider} bill payment"
+    if intent in {"create_task", "add_task"}:
+        title = entities.get("title") or entities.get("task_title") or entities.get("description") or "Task"
+        due = entities.get("due_date")
+        return f"{title} (due {due})" if due else title
+    if intent == "create_reminder":
+        title = entities.get("title") or entities.get("task_title") or "Reminder"
+        due = entities.get("due_date") or entities.get("reminder_date")
+        return f"Remind: {title} ({due})" if due else f"Remind: {title}"
+    if intent == "delete_task":
+        if entities.get("record_found") is False:
+            return entities.get("not_found_reason") or "No related payment task found (no action needed)"
+        title = entities.get("title") or entities.get("task_title") or entities.get("title_query") or "task"
+        due = entities.get("due_date")
+        tid = entities.get("target_task_id")
+        parts = [f'Remove task "{title}"']
+        if due:
+            parts.append(f"(due {due})")
+        if tid:
+            parts.append(f"[{tid}]")
+        return " ".join(parts)
+    if intent == "delete_bill":
+        cat = str(entities.get("category") or entities.get("bill_type") or "bill").replace("_", " ").capitalize()
+        amt = entities.get("amount")
+        curr = entities.get("currency") or "INR"
+        due = entities.get("due_date")
+        bid = entities.get("bill_id")
+        amt_str = f"{curr} {amt:g}, " if amt is not None else ""
+        due_str = f"due {due}" if due else ""
+        id_str = f" [{bid[:12]}]" if bid else ""
+        return f"Delete {cat} bill ({amt_str}{due_str}){id_str}"
+    if intent == "cancel_reminder":
+        if entities.get("record_found") is False:
+            return entities.get("not_found_reason") or "No linked reminder found (no action needed)"
+        prov = entities.get("provider") or "reminder"
+        due = entities.get("due_date")
+        rid = entities.get("reminder_id")
+        due_str = f" (due {due})" if due else ""
+        id_str = f" [{rid[:12]}]" if rid else ""
+        return f"Cancel {prov} reminder{due_str}{id_str}"
     if intent == "document_management":
         return entities.get("description") or "Organize documents"
     return intent.replace("_", " ").capitalize()

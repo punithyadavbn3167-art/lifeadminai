@@ -8,6 +8,12 @@ AGENT_ROUTING = {
     "bill_status": "bill_agent",
     "bill_reminder": "bill_agent",
     "bill_payment": "bill_agent",
+    "delete_bill": "bill_agent",
+    "cancel_reminder": "reminder_agent",
+    "create_task": "task_agent",
+    "add_task": "task_agent",
+    "create_reminder": "task_agent",
+    "delete_task": "task_agent",
     "travel_planning": "travel_agent",
     "travel_booking": "travel_agent",
     "calendar_management": "calendar_agent",
@@ -21,6 +27,15 @@ AGENT_ROUTING = {
 APPROVAL_REQUIRED_INTENTS = {
     "bill_payment",
     "travel_booking",
+}
+
+PLAN_APPROVAL_INTENTS = {
+    "create_task",
+    "add_task",
+    "create_reminder",
+    "delete_bill",
+    "cancel_reminder",
+    "delete_task",
 }
 
 
@@ -47,6 +62,11 @@ def normalize_task_entities(task: dict[str, Any]) -> dict[str, Any]:
         and "category" in normalized
     ):
         normalized["bill_type"] = normalized["category"]
+
+    if "title" not in normalized and "task_title" in normalized:
+        normalized["title"] = normalized["task_title"]
+    elif "task_title" not in normalized and "title" in normalized:
+        normalized["task_title"] = normalized["title"]
 
     return normalized
 
@@ -201,6 +221,7 @@ def build_execution_plan(
 
         requires_approval = (
             intent in APPROVAL_REQUIRED_INTENTS
+            or intent in PLAN_APPROVAL_INTENTS
             or original_task.get("requires_approval") is True
         )
 
@@ -278,6 +299,16 @@ def build_execution_plan(
 
                 if same_bill and bill["task_id"] not in reminder["depends_on"]:
                     reminder["depends_on"].append(bill["task_id"])
+
+    # When delete_bill accompanies cancel_reminder / delete_task for linked cleanup,
+    # ensure destructive subtasks order cleanly after bill resolution/deletion.
+    delete_bill_tasks = [t for t in planned_tasks if t["intent"] == "delete_bill"]
+    if len(delete_bill_tasks) == 1:
+        bill_del_id = delete_bill_tasks[0]["task_id"]
+        for t in planned_tasks:
+            if t["intent"] in {"cancel_reminder", "delete_task"} and t["entities"].get("linked_to_bill", True):
+                if bill_del_id != t["task_id"] and bill_del_id not in t["depends_on"]:
+                    t["depends_on"].append(bill_del_id)
 
     # Build execution groups and detect circular dependencies.
     total_tasks = len(planned_tasks)

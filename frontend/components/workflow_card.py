@@ -41,30 +41,53 @@ def render_chat_proposal_bubble(
 
     robot_uri = robot_avatar_data_uri()
     first_task = tasks[0] if tasks else {}
-    is_single_reminder = len(tasks) == 1 and first_task.get("intent") == "bill_reminder"
+    first_intent = first_task.get("intent")
+    is_single_reminder = len(tasks) == 1 and first_intent in {"bill_reminder", "create_reminder"}
+    is_single_task = len(tasks) == 1 and first_intent in {"create_task", "add_task"}
     time_label = format_time_short(timestamp)
 
-    if is_single_reminder:
+    if is_single_task:
         entities = first_task.get("entities") or first_task.get("details") or {}
-        task_name = format_task_description(first_task)
+        title = entities.get("title") or entities.get("task_title") or format_task_description(first_task)
         due_pretty = format_due_date_pretty(entities.get("due_date"))
-        interval = entities.get("reminder_interval", entities.get("remind_before_days", 3))
-        timing_str = f"{interval} days before due date"
-        provider = entities.get("provider")
-        provider_row = (
-            f'<div class="la-detail-row"><span>🏢</span><span><strong>Provider:</strong> {escape_html(provider)}</span></div>'
-            if provider and provider != "ELECTRICITY"
-            else ""
-        )
         detail_html = render_html(f"""
         <div class="la-detail-box">
-          <div class="la-detail-header"><span>⚡</span><span>Reminder Details</span></div>
-          <div class="la-detail-row"><span>📋</span><span><strong>Task:</strong> {escape_html(task_name)}</span></div>
+          <div class="la-detail-header"><span>📋</span><span>Task Details</span></div>
+          <div class="la-detail-row"><span>📝</span><span><strong>Task:</strong> {escape_html(title)}</span></div>
           <div class="la-detail-row"><span>📅</span><span><strong>Due Date:</strong> {escape_html(due_pretty)}</span></div>
-          <div class="la-detail-row"><span>⏱️</span><span><strong>Timing:</strong> {escape_html(timing_str)}</span></div>
-          {provider_row}
         </div>
         """)
+        ask_question = "Would you like to save this task?"
+    elif is_single_reminder:
+        entities = first_task.get("entities") or first_task.get("details") or {}
+        task_name = format_task_description(first_task)
+        due_pretty = format_due_date_pretty(entities.get("due_date") or entities.get("reminder_date"))
+        if first_intent == "create_reminder":
+            detail_html = render_html(f"""
+            <div class="la-detail-box">
+              <div class="la-detail-header"><span>🔔</span><span>Reminder Details</span></div>
+              <div class="la-detail-row"><span>📋</span><span><strong>Task:</strong> {escape_html(entities.get("title") or task_name)}</span></div>
+              <div class="la-detail-row"><span>📅</span><span><strong>Scheduled Date:</strong> {escape_html(due_pretty)}</span></div>
+            </div>
+            """)
+        else:
+            interval = entities.get("reminder_interval", entities.get("remind_before_days", 3))
+            timing_str = f"{interval} days before due date"
+            provider = entities.get("provider")
+            provider_row = (
+                f'<div class="la-detail-row"><span>🏢</span><span><strong>Provider:</strong> {escape_html(provider)}</span></div>'
+                if provider and provider != "ELECTRICITY"
+                else ""
+            )
+            detail_html = render_html(f"""
+            <div class="la-detail-box">
+              <div class="la-detail-header"><span>⚡</span><span>Reminder Details</span></div>
+              <div class="la-detail-row"><span>📋</span><span><strong>Task:</strong> {escape_html(task_name)}</span></div>
+              <div class="la-detail-row"><span>📅</span><span><strong>Due Date:</strong> {escape_html(due_pretty)}</span></div>
+              <div class="la-detail-row"><span>⏱️</span><span><strong>Timing:</strong> {escape_html(timing_str)}</span></div>
+              {provider_row}
+            </div>
+            """)
         ask_question = "Would you like to create this reminder?"
     else:
         rows_html = []
@@ -83,7 +106,15 @@ def render_chat_proposal_bubble(
           {''.join(rows_html)}
         </div>
         """)
-        ask_question = "Would you like to approve and run this plan?"
+        has_destructive = any(
+            t.get("intent") in {"delete_bill", "cancel_reminder", "delete_task"}
+            for t in tasks
+        )
+        ask_question = (
+            "Would you like to confirm and execute these changes?"
+            if has_destructive
+            else "Would you like to approve and run this plan?"
+        )
 
     # Two-column layout: Robot avatar on left, white WhatsApp bubble (with inline Approve/Reject) on right
     col_av, col_bub = st.columns([0.75, 8.5])

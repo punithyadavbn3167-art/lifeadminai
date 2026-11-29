@@ -3,8 +3,8 @@ import logging
 import asyncio
 from typing import Any
 
-from agents.bill_agent import handle_bill_task
-from agents.intent_detector import detect_intent
+from agents.bill_agent import build_ambiguous_bill_lookup_reply, handle_bill_task
+from agents.intent_detector import analyze_ambiguous_bill_statement, detect_intent
 
 from agents.workflow_service import (
     start_workflow,
@@ -622,11 +622,19 @@ def process_whatsapp_text(
             "message": reply,
         }
 
-    reply = (
-        analysis.get("clarification_question")
-        or "I couldn't determine what you want me to do. "
-        "Could you rephrase your request?"
-    )
+    ambig = analyze_ambiguous_bill_statement(user_text) if decision == "UNKNOWN" else None
+    if ambig is not None and not ambig.get("is_help_request"):
+        reply = build_ambiguous_bill_lookup_reply(
+            user_id=user_id,
+            category=ambig.get("category"),
+            is_upcoming_uncertainty=bool(ambig.get("is_upcoming_uncertainty", True)),
+        )
+    else:
+        reply = (
+            analysis.get("clarification_question")
+            or "I couldn't determine what you want me to do. "
+            "Could you rephrase your request?"
+        )
 
     save_assistant_message(
         conversation_id,

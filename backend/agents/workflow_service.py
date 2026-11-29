@@ -4,8 +4,13 @@ from datetime import date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from agents.bill_store import find_matching_user_bills
+from agents.bill_store import (
+    find_bills_for_deletion,
+    find_matching_user_bills,
+)
+from agents.reminder_scheduler import find_matching_reminders_for_cancel
 from agents.supervisor import build_execution_plan
+from agents.task_store import find_matching_tasks_for_deletion
 from agents.workflow import run_execution_plan, resume_workflow
 
 from agents.workflow_store import (
@@ -72,11 +77,27 @@ def _resolve_saved_bill_reminders_for_workflow(
             details = task.get("entities") if isinstance(task.get("entities"), dict) else {}
             task["details"] = details
 
-        if details.get("due_date"):
-            continue
-
         bill_type = details.get("bill_type") or details.get("category")
         provider = details.get("provider")
+        existing_due = details.get("due_date")
+
+        if existing_due:
+            if not details.get("bill_id"):
+                due_norm = str(existing_due)[:10]
+                matches = find_matching_user_bills(
+                    user_id=user_id,
+                    category=str(bill_type) if bill_type else None,
+                    provider=str(provider) if provider else None,
+                )
+                exact = next(
+                    (m for m in matches if str(m.get("due_date") or "")[:10] == due_norm),
+                    None,
+                )
+                if exact:
+                    details["bill_id"] = exact["bill_id"]
+                    details.setdefault("provider", exact["provider"])
+            continue
+
         matches = find_matching_user_bills(
             user_id=user_id,
             category=str(bill_type) if bill_type else None,
@@ -127,6 +148,202 @@ def _resolve_saved_bill_reminders_for_workflow(
     return resolved
 
 
+def _fmt_bill_candidate(bill: dict[str, Any]) -> str:
+    cat = str(bill.get("category") or "utility").upper()
+    prov = str(bill.get("provider") or cat).upper()
+    amt = bill.get("amount")
+    curr = str(bill.get("currency") or "INR").upper()
+    sym = {"INR": "₹", "USD": "$", "EUR": "€", "GBP": "£"}.get(curr, f"{curr} ")
+    if amt is not None:
+        val = float(amt)
+        amt_str = f"{sym}{int(val):,}" if val.is_integer() else f"{sym}{val:,.2f}"
+    else:
+        amt_str = "Amount not specified"
+    due = str(bill.get("due_date") or "")[:10]
+    try:
+        due_pretty = date.fromisoformat(due).strftime("%B %d, %Y")
+    except ValueError:
+        due_pretty = due
+    status = str(bill.get("status") or "SAVED").upper()
+    return f"{prov} ({cat.capitalize()}) — {amt_str}, due {due_pretty} ({due}) [{status}] [Bill ID: {bill['bill_id']}]"
+
+
+def _resolve_destructive_targets_for_workflow(
+    analysis: dict[str, Any],
+    user_id: str | None,
+) -> dict[str, Any]:
+    """
+    Coordinate Bill Agent, Reminder Agent, and Task Agent lookups strictly for user_id
+    before presenting a unified confirmation workflow.
+    Never guesses among multiple bill/reminder/task candidates.
+    """
+    if not isinstance(analysis, dict):
+        return analysis
+
+    tasks = analysis.get("tasks") or []
+    destructive_intents = {"delete_bill", "cancel_reminder", "delete_task"}
+    if not any(isinstance(t, dict) and t.get("intent") in destructive_intents for t in tasks):
+        return analysis
+
+    if not user_id or not user_id.strip():
+        out = deepcopy(analysis)
+        out["needs_clarification"] = True
+        out["clarification_question"] = "Authentication is required before looking up or modifying your records."
+        return out
+
+    clean_uid = user_id.strip()
+    resolved = deepcopy(analysis)
+    resolved_tasks = resolved.get("tasks") or []
+
+    chosen_bill: dict[str, Any] | None = None
+    bill_tasks = [t for t in resolved_tasks if isinstance(t, dict) and t.get("intent") == "delete_bill"]
+
+    # Pass 1: Resolve bill target(s)
+    for t in bill_tasks:
+        details = t.setdefault("details", {})
+        cat = details.get("category") or details.get("bill_type")
+        matches = find_bills_for_deletion(
+            user_id=clean_uid,
+            bill_id=details.get("bill_id"),
+            category=cat,
+            provider=details.get("provider"),
+            due_date=details.get("due_date"),
+            amount=details.get("amount"),
+            is_old=bool(details.get("is_old")),
+        )
+        cat_label = str(cat).replace("_", " ") if cat and cat != "utility" else ""
+        bill_desc = f"{cat_label} bill".strip()
+
+        if len(matches) == 0:
+            resolved["needs_clarification"] = True
+            resolved["clarification_question"] = (
+                f"I couldn't find any saved {bill_desc} in your account to delete."
+            )
+            return resolved
+
+        if len(matches) > 1:
+            lines = [f"I found {len(matches)} saved {bill_desc}s that could match:", ""]
+            for idx, b in enumerate(matches[:10], start=1):
+                lines.append(f"{idx}. {_fmt_bill_candidate(b)}")
+            lines.append("")
+            lines.append(
+                "Which bill would you like me to delete? "
+                "(Reply with the number, due date, amount, or Bill ID.)"
+            )
+            resolved["needs_clarification"] = True
+            resolved["clarification_question"] = "\n".join(lines)
+            return resolved
+
+        chosen_bill = matches[0]
+        details["bill_id"] = chosen_bill["bill_id"]
+        details["category"] = chosen_bill["category"]
+        details["bill_type"] = chosen_bill["category"]
+        details["provider"] = chosen_bill["provider"]
+        details["amount"] = chosen_bill.get("amount")
+        details["currency"] = chosen_bill.get("currency", "INR")
+        details["due_date"] = chosen_bill["due_date"]
+        details["bill_status"] = chosen_bill.get("status", "SAVED")
+        details["record_found"] = True
+
+    # Pass 2: Resolve linked or standalone reminder & task targets
+    for t in resolved_tasks:
+        if not isinstance(t, dict):
+            continue
+        intent = t.get("intent")
+        if intent not in {"cancel_reminder", "delete_task"}:
+            continue
+        details = t.setdefault("details", {})
+
+        if intent == "cancel_reminder":
+            is_linked = bool(chosen_bill and (details.get("linked_to_bill") or len(bill_tasks) == 1))
+            matches = find_matching_reminders_for_cancel(
+                user_id=clean_uid,
+                reminder_id=details.get("reminder_id"),
+                bill_id=chosen_bill["bill_id"] if is_linked and chosen_bill else None,
+                bill_due_date=chosen_bill.get("due_date") if is_linked and chosen_bill else None,
+                category=chosen_bill.get("category") if is_linked and chosen_bill else (details.get("category") or details.get("bill_type")),
+                provider=chosen_bill.get("provider") if is_linked and chosen_bill else details.get("provider"),
+                title_query=details.get("title_query") or details.get("title"),
+            )
+            if len(matches) == 0:
+                if len(resolved_tasks) == 1:
+                    resolved["needs_clarification"] = True
+                    resolved["clarification_question"] = (
+                        "I couldn't find any active reminder in your account matching that request."
+                    )
+                    return resolved
+                details["record_found"] = False
+                details["not_found_reason"] = "No active reminder linked to this bill was found."
+                continue
+
+            if len(matches) > 1 and not is_linked:
+                lines = [f"I found {len(matches)} active reminders that could match:", ""]
+                for idx, rem in enumerate(matches[:10], start=1):
+                    lines.append(
+                        f"{idx}. {rem.get('provider')} — due {rem.get('due_date')} "
+                        f"[{rem.get('status')}] [Reminder ID: {rem['reminder_id']}]"
+                    )
+                lines.append("")
+                lines.append("Which reminder would you like me to cancel? (Reply with the number or Reminder ID.)")
+                resolved["needs_clarification"] = True
+                resolved["clarification_question"] = "\n".join(lines)
+                return resolved
+
+            rem = matches[0]
+            details["reminder_id"] = rem["reminder_id"]
+            details["provider"] = rem.get("provider")
+            details["due_date"] = rem.get("due_date")
+            details["bill_id"] = rem.get("bill_id") or (chosen_bill["bill_id"] if chosen_bill else None)
+            details["scheduled_at"] = rem.get("scheduled_at")
+            details["reminder_status"] = rem.get("status", "QUEUED")
+            details["record_found"] = True
+
+        elif intent == "delete_task":
+            is_linked = bool(chosen_bill and (details.get("linked_to_bill") or len(bill_tasks) == 1))
+            matches = find_matching_tasks_for_deletion(
+                user_id=clean_uid,
+                target_task_id=details.get("target_task_id"),
+                bill=chosen_bill if is_linked else None,
+                category=chosen_bill.get("category") if is_linked and chosen_bill else (details.get("category") or details.get("bill_type")),
+                provider=chosen_bill.get("provider") if is_linked and chosen_bill else details.get("provider"),
+                title_query=details.get("title_query") or details.get("title"),
+            )
+            if len(matches) == 0:
+                if len(resolved_tasks) == 1:
+                    resolved["needs_clarification"] = True
+                    resolved["clarification_question"] = (
+                        "I couldn't find any saved task in your account matching that request."
+                    )
+                    return resolved
+                details["record_found"] = False
+                details["not_found_reason"] = "No related payment task was found."
+                continue
+
+            if len(matches) > 1 and not is_linked:
+                lines = [f"I found {len(matches)} saved tasks that could match:", ""]
+                for idx, tsk in enumerate(matches[:10], start=1):
+                    due_note = f", due {tsk['due_date']}" if tsk.get("due_date") else ""
+                    lines.append(
+                        f"{idx}. {tsk.get('title')}{due_note} [{tsk.get('status')}] "
+                        f"[Task ID: {tsk['task_id']}]"
+                    )
+                lines.append("")
+                lines.append("Which task would you like me to remove? (Reply with the number or Task ID.)")
+                resolved["needs_clarification"] = True
+                resolved["clarification_question"] = "\n".join(lines)
+                return resolved
+
+            tsk = matches[0]
+            details["target_task_id"] = tsk["task_id"]
+            details["title"] = tsk.get("title")
+            details["task_title"] = tsk.get("title")
+            details["due_date"] = tsk.get("due_date")
+            details["task_status"] = tsk.get("status", "PENDING")
+            details["record_found"] = True
+
+    return resolved
+
+
 def start_workflow(
     request_text: str,
     analysis: dict[str, Any],
@@ -163,6 +380,7 @@ def start_workflow(
             }
 
     resolved_analysis = _resolve_saved_bill_reminders_for_workflow(analysis, user_id)
+    resolved_analysis = _resolve_destructive_targets_for_workflow(resolved_analysis, user_id)
     plan = build_execution_plan(resolved_analysis)
 
     if plan.get("status") != "PLAN_READY":
